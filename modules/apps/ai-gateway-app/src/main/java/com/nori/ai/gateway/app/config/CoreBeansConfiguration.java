@@ -85,15 +85,15 @@ public class CoreBeansConfiguration {
     @Bean com.nori.ai.gateway.core.expiry.ExpiryCheckpoint expiryCheckpoint() { return new com.nori.ai.gateway.core.expiry.ExpiryCheckpoint(); }
     @Bean com.nori.ai.gateway.core.sanitize.ContentSanitizer contentSanitizer() { return new com.nori.ai.gateway.core.sanitize.ContentSanitizer(); }
     @Bean com.nori.ai.gateway.core.audit.AuditFieldAllowlist auditFieldAllowlist(com.nori.ai.gateway.core.sanitize.ContentSanitizer sanitizer, CapabilityRegistry registry) { return new com.nori.ai.gateway.core.audit.AuditFieldAllowlist(sanitizer, registry); }
-    @Bean com.nori.ai.gateway.core.job.GenerationSemaphore generationSemaphore(CapacityProfile capacity,org.springframework.core.env.Environment environment) { var settings=com.nori.ai.gateway.integration.inference.LlmSettings.load(environment); if(capacity.generationConcurrency()!=settings.generationConcurrency())throw new IllegalStateException("생성 동시성 설정이 다릅니다"); return new com.nori.ai.gateway.core.job.GenerationSemaphore(settings.generationConcurrency()); }
-    @Bean com.nori.ai.gateway.core.budget.TokenBudgetPolicy tokenBudgetPolicy(org.springframework.core.env.Environment environment) { return com.nori.ai.gateway.integration.inference.LlmSettings.load(environment).policy(); }
+    @Bean com.nori.ai.gateway.core.job.GenerationSemaphore generationSemaphore(CapacityProfile capacity,com.nori.ai.gateway.integration.inference.LlmSettings settings) { if(capacity.generationConcurrency()!=null && !capacity.generationConcurrency().equals(settings.generationConcurrency()))throw new IllegalStateException("생성 동시성 설정이 다릅니다"); return new com.nori.ai.gateway.core.job.GenerationSemaphore(settings.generationConcurrency()); }
+    @Bean com.nori.ai.gateway.core.budget.TokenBudgetPolicy tokenBudgetPolicy(com.nori.ai.gateway.integration.inference.LlmSettings settings) { return settings.policy(); }
     @Bean com.nori.ai.gateway.core.budget.PromptReducer promptReducer(com.nori.ai.gateway.core.budget.PromptTokenCounting counter, com.nori.ai.gateway.core.budget.TokenBudgetPolicy policy) { return new com.nori.ai.gateway.core.budget.PromptReducer(counter, policy); }
     @Bean com.nori.ai.gateway.core.budget.PreCallBudgetAssert preCallBudgetAssert(com.nori.ai.gateway.core.budget.PromptTokenCounting counter, com.nori.ai.gateway.core.budget.TokenBudgetPolicy policy,Optional<com.nori.ai.gateway.integration.tokenizer.HfTokenizerCounter> tokenizer) {
         // 비활성·부분 컨텍스트에 tokenizer를 강제하지 않으며 구조화 호출에서 없는 계수기는 기존 guard가 거절합니다.
         return new com.nori.ai.gateway.core.budget.PreCallBudgetAssert(counter,policy,
             tokenizer.map(value->(com.nori.ai.gateway.core.llm.AnswerTokenCounting)value::countText).orElse(null));
     }
-    @Bean com.nori.ai.gateway.core.budget.TruncationDetector truncationDetector() { return new com.nori.ai.gateway.core.budget.TruncationDetector(); }
+    @Bean com.nori.ai.gateway.core.budget.TruncationDetector truncationDetector(org.springframework.core.env.Environment environment) { var selected=com.nori.ai.gateway.integration.inference.ModelProfileSettings.selected(environment); return selected==null?new com.nori.ai.gateway.core.budget.TruncationDetector():com.nori.ai.gateway.core.budget.TruncationDetector.fromUsage(selected.generation().usage()); }
     @Bean ManifestLoader manifestLoader() { return new ManifestLoader(); }
     @Bean ContractVersionPolicy contractVersionPolicy() { return new ContractVersionPolicy(); }
     @Bean CapabilityRegistry capabilityRegistry(GatewaySystemsProperties systems,ContractVersionPolicy versions){return new CapabilityRegistry(SystemTools.manifests(systems),Set.of(ImplementationPhase.PHASE_1),versions);}

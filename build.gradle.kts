@@ -65,17 +65,76 @@ fun catalogFile(): File = rootProject.file("modules/apps/ai-gateway-acceptance-c
 fun classpathItem(file: File): Any = if (file.isDirectory) file.walkTopDown().filter { it.isFile }
     .map { file.toPath().relativize(it.toPath()).toString().replace('\\', '/') to fileSha(it) }
     .sortedBy { it.first }.map { listOf(it.first, it.second) }.toList() else fileSha(file)
+
+fun servingInputComponents(test: Test): Map<String, Any?> {
+    if (test.name != "servingIntegrationTest") return emptyMap()
+    val configPath = providers.environmentVariable("AI_GATEWAY_SERVING_CONFIG_FILE").orNull
+        ?: throw GradleException("SERVING_CONFIG_REQUIRED")
+    val evidencePath = providers.environmentVariable("AI_GATEWAY_SERVING_EVIDENCE_DIR").orNull
+        ?: throw GradleException("SERVING_EVIDENCE_DIRECTORY_REQUIRED")
+    val measurement = providers.gradleProperty("aigw.servingMeasurementId").orNull
+        ?: throw GradleException("SERVING_MEASUREMENT_ID_REQUIRED")
+    if (!measurement.matches(Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,127}"))) throw GradleException("SERVING_MEASUREMENT_ID_INVALID")
+    val config = rootProject.file(configPath).canonicalFile
+    if (config.extension.lowercase() != "json") throw GradleException("SERVING_CONFIG_MUST_BE_JSON")
+    val contents = sortedMapOf<String, String>()
+    val visiting = mutableSetOf<String>()
+    val invalid = mutableListOf<String>()
+    fun visit(file: File, expected: String? = null) {
+        val normalized = file.canonicalFile
+        val digest = fileSha(normalized)
+        val path = normalized.absolutePath
+        if (!normalized.isFile || expected != null && !digest.equals(expected, ignoreCase = true)) invalid.add(path)
+        if (path in visiting) { invalid.add(path); return }
+        if (contents.containsKey(path)) return
+        contents[path] = digest
+        if (!normalized.isFile) return
+        if (normalized.extension.lowercase() != "json") return
+        visiting.add(path)
+        fun references(value: Any?) {
+            when (value) {
+                is Map<*, *> -> {
+                    val reference = value["file"] as? String
+                    val hash = value["sha256"] as? String
+                    if (reference != null && hash != null) {
+                        if (!hash.matches(Regex("[a-fA-F0-9]{64}"))) throw GradleException("SERVING_INPUT_HASH_INVALID")
+                        visit(File(normalized.parentFile, reference).let { if (File(reference).isAbsolute) File(reference) else it }, hash)
+                    } else value.forEach { (key, item) ->
+                        if (key.toString() !in setOf("credentials", "credential", "apiKeyFile", "trustStorePasswordFile", "serviceTokenFile", "actorPrivateJwkFile")) references(item)
+                    }
+                }
+                is Iterable<*> -> value.forEach { references(it) }
+            }
+        }
+        // 대형 tokenizer의 vocab map도 선형 시간의 parser로 읽으며 외부 참조와 전체 내용 hash는 그대로 결속합니다.
+        try { references(groovy.json.JsonSlurper().setType(groovy.json.JsonParserType.INDEX_OVERLAY).setMaxSizeForInMemory(Int.MAX_VALUE).parse(normalized)) }
+        catch (failure: RuntimeException) { invalid.add(path) }
+        visiting.remove(path)
+    }
+    visit(config)
+    return mapOf("taskPath" to test.path, "measurementId" to measurement, "configFile" to config.absolutePath,
+        "evidenceDirectory" to rootProject.file(evidencePath).canonicalPath, "inputFiles" to contents,
+        "invalidReferences" to invalid.distinct().sorted(),
+        "rootBuildSha256" to fileSha(rootProject.buildFile), "moduleBuildSha256" to fileSha(test.project.buildFile),
+        "requiredListSha256" to fileSha(rootProject.file("acceptance/required-serving-integration-tests.txt")),
+        "includeTags" to listOf("llm-golden"))
+}
+
 fun aigwInputComponents(test: Test): Map<String, Any?> {
     val properties = test.systemProperties.filterKeys { it.startsWith("aigw.") }
-        .filterKeys { it !in setOf("aigw.rootDir", "aigw.evalClasspath", "aigw.harness.classpath", "aigw.harness.javaExe") }
+        .filterKeys { it !in setOf("aigw.rootDir", "aigw.evalClasspath", "aigw.harness.classpath", "aigw.harness.javaExe",
+            "aigw.servingRunId", "aigw.servingMeasurementId", "aigw.servingConfigFile", "aigw.servingEvidenceDir", "aigw.servingInputFingerprint", "aigw.servingBindingFile") }
         .mapValues { (key, value) -> if (key in setOf("aigw.runtimeClasspathFile", "aigw.tokenizerFile")) fileSha(rootProject.file(value.toString())) else value.toString() }
-    return mapOf(
+    val components = mutableMapOf<String, Any?>(
         "classpath" to test.classpath.files.map { classpathItem(it) },
         "catalogSha256" to fileSha(catalogFile()),
         "includeTags" to (providers.gradleProperty("includeTags").orNull ?: "").split(',').filter { it.isNotBlank() }.sorted(),
         "testFilters" to (test.filter.includePatterns + (test.filter as org.gradle.api.internal.tasks.testing.filter.DefaultTestFilter).commandLineIncludePatterns).sorted(),
         "systemProperties" to properties
     )
+    if (test.name == "servingIntegrationTest") components["serving"] = servingInputComponents(test)
+    if (test.name == "integrationTest") components["requiredListSha256"] = fileSha(rootProject.file("acceptance/required-integration-tests.txt"))
+    return components
 }
 fun aigwInputFingerprint(test: Test): String = sha(json(aigwInputComponents(test)).toByteArray(Charsets.UTF_8))
 val requiredTests = mutableSetOf<String>()
@@ -119,7 +178,8 @@ subprojects {
         useJUnitPlatform {
             val includedTags = providers.gradleProperty("includeTags").orNull
             // 실제 LLM 골든 시험은 includeTags를 지정한 별도 실행에서만 포함한다.
-            if (includedTags == null) excludeTags("llm-golden")
+            if (name == "servingIntegrationTest") includeTags("llm-golden")
+            else if (includedTags == null) excludeTags("llm-golden")
             else includedTags.split(',').filter { it.isNotBlank() }.let { includeTags(*it.toTypedArray()) }
         }
         filter.isFailOnNoMatchingTests = true
@@ -135,16 +195,36 @@ subprojects {
         // 파일 경로가 같아도 내용 변경은 반드시 새 측정으로 이어져야 합니다.
         inputs.property("aigw.catalogSha", provider { fileSha(catalogFile()) })
         inputs.property("aigw.policyInputs", provider { json(aigwInputComponents(testTask).filterKeys { it != "classpath" }) })
+        if (name == "servingIntegrationTest") {
+            inputs.property("aigw.servingInputs", provider { json(servingInputComponents(testTask)) })
+            outputs.upToDateWhen { false }
+            outputs.doNotCacheIf("실제 서버 측정은 캐시에서 불러오지 않습니다") { true }
+        }
         doFirst {
             val output = otr.get().asFile
             delete(output)
             output.mkdirs()
             val components = aigwInputComponents(testTask)
-            File(output, "run-binding.json").writeText(json(mapOf(
-                "runId" to UUID.randomUUID().toString(), "inputFingerprint" to aigwInputFingerprint(testTask),
+            val run = UUID.randomUUID().toString()
+            val fingerprint = aigwInputFingerprint(testTask)
+            val binding = mutableMapOf<String, Any?>(
+                "runId" to run, "inputFingerprint" to fingerprint,
                 "recordedAt" to java.time.Instant.now().toString(),
                 "catalogSha256" to components["catalogSha256"], "components" to components
-            )), Charsets.UTF_8)
+            )
+            if (name == "servingIntegrationTest") {
+                val serving = servingInputComponents(testTask)
+                if ((serving["invalidReferences"] as List<*>).isNotEmpty()) throw GradleException("SERVING_INPUT_HASH_MISMATCH_OR_UNREADABLE")
+                val raw = File(File(serving["evidenceDirectory"].toString(), serving["measurementId"].toString()), run)
+                binding["serving"] = serving + mapOf("runId" to run, "rawDirectory" to raw.absolutePath)
+                systemProperty("aigw.servingRunId", run)
+                systemProperty("aigw.servingMeasurementId", serving["measurementId"]!!)
+                systemProperty("aigw.servingConfigFile", serving["configFile"]!!)
+                systemProperty("aigw.servingEvidenceDir", raw.absolutePath)
+                systemProperty("aigw.servingInputFingerprint", fingerprint)
+                systemProperty("aigw.servingBindingFile", File(output, "run-binding.json").absolutePath)
+            }
+            File(output, "run-binding.json").writeText(json(binding), Charsets.UTF_8)
         }
         addTestListener(object : TestListener {
             override fun beforeSuite(suite: TestDescriptor) = Unit
@@ -206,6 +286,8 @@ gradle.taskGraph.whenReady {
 project(":apps:ai-gateway-acceptance-cli") {
     pluginManager.withPlugin("application") {
     tasks.named<JavaExec>("run") {
+        // 같은 호출의 Test와 leaf가 있으면 먼저 마칩니다. verify 단독 호출에는 Test 실행 의존을 만들지 않습니다.
+        mustRunAfter(provider { rootProject.allprojects.flatMap { it.tasks.withType<Test>().toList() }.flatMap { test -> listOfNotNull(test,test.project.tasks.findByName("${test.name}LeafEvidence")) } })
         dependsOn(provider {
             val arguments = args ?: emptyList()
             if (arguments.take(2) != listOf("test-evidence", "verify")) emptyList<Any>() else {

@@ -1,15 +1,18 @@
 package com.nori.ai.gateway.core.budget;
 
 /**
- * 서버 잘림 2차 방어(SPEC §14.5): 응답 {@code usage.prompt_tokens} 가 Gateway 계수와 다르면 그 호출은 실패다.
- * G-USAGE 진단(Dev report §12.32)에서 warm·공유 접두부의 usage 와 계수가 같았으므로 규칙을 그대로 적용한다.
- * 크게 보고된 경우도 서버와 template가 일치하지 않는 계수 실패다.
+ * 서버 잘림 2차 방어입니다. 기존 호출은 완전 일치, 선택 프로필은 검증 자료의 고정 offset을 정확히 적용합니다.
+ * 상대 오차 허용이나 임의 차이 무시로 template·계수 불일치를 숨기지 않습니다.
  */
 public final class TruncationDetector {
+    private final int promptTokensOffset;
+    public TruncationDetector() { this.promptTokensOffset = 0; }
+    private TruncationDetector(com.nori.ai.gateway.core.llm.ModelProfile.UsageContract usage) { this.promptTokensOffset = usage.promptTokensOffset(); }
+    public static TruncationDetector fromUsage(com.nori.ai.gateway.core.llm.ModelProfile.UsageContract usage) { return new TruncationDetector(usage); }
     public enum Result { OK, TRUNCATED }
 
     public Result check(int count, int usagePromptTokens) {
         if (count < 1 || usagePromptTokens < 0) throw new IllegalArgumentException("토큰 수가 올바르지 않습니다");
-        return usagePromptTokens != count ? Result.TRUNCATED : Result.OK;
+        return (long) usagePromptTokens != (long) count + promptTokensOffset ? Result.TRUNCATED : Result.OK;
     }
 }

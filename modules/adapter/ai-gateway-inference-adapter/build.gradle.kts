@@ -28,10 +28,21 @@ sourceSets.test {
 }
 
 tasks.named<Test>("integrationTest") {
+    exclude("**/EarlyServingSuitabilityIT.class")
     systemProperty("ai.djl.offline", "true")
     val tokenizer = file("src/integrationTest/resources/tokenizer/official/qwen3-4b-thinking-2507.tokenizer.json")
     inputs.file(tokenizer)
     systemProperty("aigw.tokenizerFile", tokenizer.absolutePath)
     systemProperty("aigw.harness.classpath", sourceSets["integrationTest"].runtimeClasspath.asPath)
     systemProperty("aigw.tokenizerSha256", file("src/integrationTest/resources/tokenizer/official/qwen3-4b-thinking-2507.tokenizer.json.sha256").readText().trim().substringBefore(' '))
+}
+
+tasks.register<Test>("servingIntegrationTest") {
+    description = "명시한 유형의 실제 모델 계약 또는 원격 동시성 적합성을 확인합니다."
+    group = "verification"
+    dependsOn("integrationTestClasses")
+    testClassesDirs = sourceSets["integrationTest"].output.classesDirs
+    classpath = sourceSets["integrationTest"].runtimeClasspath
+    filter.includeTestsMatching("com.nori.ai.gateway.integration.inference.EarlyServingSuitabilityIT")
+    systemProperty("ai.djl.offline", "true")
 }

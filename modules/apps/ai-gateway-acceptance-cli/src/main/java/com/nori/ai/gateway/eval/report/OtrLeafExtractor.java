@@ -80,6 +80,7 @@ public final class OtrLeafExtractor {
         summaryFields.put("executedTestCount", executed); summaryFields.put("passed", passed); summaryFields.put("failed", failed); summaryFields.put("skipped", skipped); summaryFields.put("aborted", aborted); summaryFields.put("skippedTestCount", skipped + aborted);
         summaryFields.put("executedClasses", classes); summaryFields.put("otrSha256", Json.sha(Json.canonical(Json.MAPPER.valueToTree(hashes))));
         summaryFields.put("inputFingerprint", run.path("inputFingerprint").asText()); summaryFields.put("buildIdentity", identity);
+        if (task.endsWith(":servingIntegrationTest")) summaryFields.putAll(ServingEvidenceBinding.verify(run));
         ObjectNode summary = EvidenceRecord.create(summaryFields);
         ObjectNode result = Json.MAPPER.createObjectNode(); result.set("summary", summary); result.set("records", Json.MAPPER.valueToTree(records));
         Json.write(output, result); return result;

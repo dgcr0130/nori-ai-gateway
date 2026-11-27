@@ -55,6 +55,7 @@ public class WorkflowExecutionConfiguration {
         var settings=com.nori.ai.gateway.integration.inference.LlmSettings.load(environment);
         // 자격 값과 자격 파일 내용은 영구 지문의 입력에 포함하지 않습니다.
         var values=new java.util.TreeMap<String,Object>();values.put("baseUrl",settings.baseUrl());values.put("generationModel",settings.generationModel());values.put("embeddingModel",settings.embeddingModel());
+        var selected=com.nori.ai.gateway.integration.inference.ModelProfileSettings.selected(environment); if(selected!=null){values.put("generationProfileRevision",selected.generation().revision());values.put("embeddingProfileRevision",selected.embedding().revision());values.put("usage",selected.generation().usage());}
         values.put("temperature",settings.temperature());values.put("contextTokens",settings.contextTokens());values.put("tokenCounting",settings.tokenCounting());values.put("budgets",settings.budgets());
         values.put("evidenceTokens",settings.evidenceTokens());values.put("requestTimeout",settings.requestTimeout().toString());values.put("prompt",prompt(COMPOSE_PROMPT));values.put("mask","mask-v1");
         values.put("groundedPrompt",prompt(com.nori.ai.gateway.core.llm.GroundedFacts.PROMPT_PATH));

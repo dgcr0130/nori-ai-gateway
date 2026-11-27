@@ -29,6 +29,7 @@ public final class SpringAiOpenAiInferenceClient implements InferenceClient {
     private Duration requestTimeout = Duration.ofSeconds(60);
     private Integer embeddingDimension;
     private InferenceEndpointConfig endpoint;
+    private com.nori.ai.gateway.core.llm.EmbeddingProfile embeddingProfile;
     private static final System.Logger LOG=System.getLogger(SpringAiOpenAiInferenceClient.class.getName());
 
     public SpringAiOpenAiInferenceClient(ChatTransport transport, OpenAiEmbeddingModel embeddings, PreCallBudgetAssert budget,
@@ -40,11 +41,17 @@ public final class SpringAiOpenAiInferenceClient implements InferenceClient {
         this.generation = Objects.requireNonNull(generation, "generation");
     }
 
-    @org.springframework.beans.factory.annotation.Autowired
     public SpringAiOpenAiInferenceClient(ChatTransport transport, OpenAiEmbeddingModel embeddings, PreCallBudgetAssert budget,
             TruncationDetector truncation, GenerationSemaphore generation, InferenceEndpointConfig endpoint) {
         this(transport, embeddings, budget, truncation, generation);
         requestTimeout = endpoint.settings().requestTimeout();this.endpoint=endpoint;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public SpringAiOpenAiInferenceClient(ChatTransport transport,OpenAiEmbeddingModel embeddings,PreCallBudgetAssert budget,
+            TruncationDetector truncation,GenerationSemaphore generation,InferenceEndpointConfig endpoint,org.springframework.core.env.Environment environment) {
+        this(transport,embeddings,budget,truncation,generation,endpoint);
+        var selected=ModelProfileSettings.selected(environment);embeddingProfile=selected==null?null:selected.embedding();
     }
 
     @Override public ChatOutcome chat(CallType type, List<ChatMessage> messages, int maxTokens) {
@@ -96,6 +103,7 @@ public final class SpringAiOpenAiInferenceClient implements InferenceClient {
     @Override public synchronized List<float[]> embed(List<String> inputs) {
         var copy = List.copyOf(inputs);
         if (copy.isEmpty()) return List.of();
+        if (embeddingProfile!=null) embeddingProfile.validateInputs(copy);
         long logStarted=System.nanoTime();
         body(LOG,INFO,"LLM_EMBEDDING_REQUEST",com.nori.ai.gateway.core.registry.SchemaContracts.JSON.writeValueAsString(copy),"model",endpoint==null?null:endpoint.settings().embeddingModel(),"endpoint",endpoint==null?null:endpoint.baseUrl()+"/embeddings","inputCount",copy.size());
         final List<float[]> vectors;
@@ -108,6 +116,7 @@ public final class SpringAiOpenAiInferenceClient implements InferenceClient {
                 || embeddingDimension != null && embeddingDimension != dimension) {event(LOG,WARNING,"LLM_EMBEDDING_INVALID_RESPONSE","reason","EMPTY_OR_INCONSISTENT_VECTOR","inputCount",copy.size());throw new EmbeddingFailed(FailureReason.EMPTY_RESPONSE, null);}
         event(LOG,INFO,"LLM_EMBEDDING_RESPONSE","dimension",dimension,"vectorCount",vectors.size(),"durationMs",(System.nanoTime()-logStarted)/1_000_000);
         embeddingDimension = dimension;
+        if (embeddingProfile!=null) embeddingProfile.validateVectors(copy.size(),vectors);
         return List.copyOf(vectors);
     }
 

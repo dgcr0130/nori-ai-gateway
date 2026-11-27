@@ -29,17 +29,21 @@ public record LlmSettings(String baseUrl, String generationModel, String embeddi
     public LlmSettings {
         if (baseUrl == null || generationModel == null || generationModel.isBlank() || embeddingModel == null || embeddingModel.isBlank()
                 || temperature == null || !Double.isFinite(temperature) || temperature < 0 || temperature > 2 || contextTokens == null || contextTokens < 1
-                || requestTimeout == null || requestTimeout.compareTo(Duration.ofSeconds(1)) < 0 || requestTimeout.compareTo(Duration.ofSeconds(60)) > 0
-                || evidenceTokens == null || generationConcurrency == null || generationConcurrency != 1 || tokenCounting == null || budgets == null
+                || requestTimeout == null || requestTimeout.compareTo(Duration.ofSeconds(1)) < 0
+                || evidenceTokens == null || generationConcurrency == null || generationConcurrency < 1 || tokenCounting == null || budgets == null
                 || budgets.classify() == null || budgets.compose() == null || apiKeyFile != null && apiKeyFile.isBlank()) throw invalid();
         policy(contextTokens, evidenceTokens, budgets);
+        try { requestTimeout.toNanos(); } catch (ArithmeticException overflow) { throw invalid(); }
     }
     public TokenBudgetPolicy policy() { return policy(contextTokens, evidenceTokens, budgets); }
     private static TokenBudgetPolicy policy(int context, int evidence, Budgets budgets) {
         return new TokenBudgetPolicy(context, evidence, Map.of(CallType.CLASSIFY, budgets.classify().value(), CallType.PLAN, budgets.classify().value(), CallType.COMPOSER, budgets.compose().value()));
     }
     public static LlmSettings load(Environment environment) {
-        return Binder.get(environment).bind("ai.gateway.llm", Bindable.of(LlmSettings.class)).orElseThrow(LlmSettings::invalid);
+        var selected = ModelProfileSettings.selected(environment);
+        if (selected != null) return ModelProfileSettings.settings(selected);
+        try { return Binder.get(environment).bind("ai.gateway.llm", Bindable.of(LlmSettings.class),new org.springframework.boot.context.properties.bind.handler.NoUnboundElementsBindHandler(org.springframework.boot.context.properties.bind.BindHandler.DEFAULT)).orElseThrow(LlmSettings::invalid); }
+        catch(RuntimeException failure){throw invalid();}
     }
     private static IllegalArgumentException invalid() { return new IllegalArgumentException("LLM 설정이 잘못되었습니다"); }
     @Override public String toString() { return "LlmSettings[보호됨]"; }

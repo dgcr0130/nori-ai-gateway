@@ -1,0 +1,1 @@
+{"systemPrefix":"<|im_start|>system\n","userPrefix":"<|im_start|>user\n","assistantPrefix":"<|im_start|>assistant\n","messageSuffix":"<|im_end|>\n","sameRoleSeparator":"\n\n","mergeSameRole":true,"generationPrefix":"<|im_start|>assistant\n","systemContentSuffix":"","contentSuffix":""}

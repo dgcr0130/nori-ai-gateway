@@ -7,6 +7,21 @@ plugins {
     alias(libs.plugins.spring.boot)
 }
 application { mainClass = "com.nori.ai.gateway.app.AiGatewayApplication" }
+
+tasks.register<JavaExec>("renderRuntimeConfig") {
+    group = "application"
+    description = "정본에서 Gateway·TC 중계·Helm 배포 후보를 생성합니다."
+    dependsOn("classes")
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass = "com.nori.ai.gateway.app.config.RuntimeConfigGenerator"
+    val source = providers.gradleProperty("runtimeConfigSource").orElse("config/ai-gateway.yaml")
+    val output = providers.gradleProperty("runtimeConfigOutput").orElse("build/runtime-config")
+    inputs.file(source.map { rootProject.file(it) })
+    // 외부 근거 파일도 Java 진입점에서 내용 해시를 대조하므로 이전 후보를 캐시하지 않습니다.
+    outputs.upToDateWhen { false }
+    doFirst { args(rootProject.file(source.get()).absolutePath, rootProject.file(output.get()).absolutePath) }
+}
+
 dependencies {
     implementation(project(":adapter:ai-gateway-object-storage-adapter"))
     implementation(project(":ai-gateway-core"))

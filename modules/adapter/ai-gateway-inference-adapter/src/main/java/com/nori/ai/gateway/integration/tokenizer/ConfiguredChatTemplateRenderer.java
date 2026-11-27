@@ -19,6 +19,20 @@ public final class ConfiguredChatTemplateRenderer {
     private final Template template;
     public ConfiguredChatTemplateRenderer(Template template) { this.template = Objects.requireNonNull(template); }
 
+    /** 외부 템플릿은 모델 이름 분기 없이 동일 자료 해시로 검사한 뒤 사용합니다. */
+    public static ConfiguredChatTemplateRenderer fromProfile(com.nori.ai.gateway.core.llm.ModelProfile profile) {
+        return new ConfiguredChatTemplateRenderer(readTemplate(profile));
+    }
+
+    private static Template readTemplate(com.nori.ai.gateway.core.llm.ModelProfile profile) {
+        try {
+            return com.nori.ai.gateway.core.registry.SchemaContracts.JSON.readValue(
+                    ProfileAssetLoader.read(profile.chatTemplate()), Template.class);
+        } catch (RuntimeException failure) {
+            throw new IllegalArgumentException("대화 템플릿 자료가 잘못되었습니다", failure);
+        }
+    }
+
     /** 준비 요청의 user 한 개도 같은 목록 그대로 렌더합니다. */
     public String render(List<ChatMessage> messages) {
         List<ChatMessage> merged = normalize(messages);

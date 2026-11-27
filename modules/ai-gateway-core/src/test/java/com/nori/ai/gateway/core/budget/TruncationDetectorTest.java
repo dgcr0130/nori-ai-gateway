@@ -19,4 +19,11 @@ class TruncationDetectorTest {
         assertThatThrownBy(() -> detector.check(0, 0)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> detector.check(10, -1)).isInstanceOf(IllegalArgumentException.class);
     }
+    @Test void selectedUsageContractPreservesItsExactOffsetWithoutIntegerWrap() {
+        var usage=new com.nori.ai.gateway.core.llm.ModelProfile.UsageContract(2,new com.nori.ai.gateway.core.llm.ModelProfile.Asset("fixture.json","a".repeat(64)));
+        var selected=TruncationDetector.fromUsage(usage);
+        assertThat(selected.check(100,102)).isEqualTo(Result.OK);
+        assertThat(selected.check(100,100)).isEqualTo(Result.TRUNCATED);
+        assertThat(selected.check(Integer.MAX_VALUE,1)).isEqualTo(Result.TRUNCATED);
+    }
 }

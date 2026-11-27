@@ -31,6 +31,14 @@ public class HfTokenizerCounter implements AutoCloseable {
 
     public HfTokenizerCounter(com.nori.ai.gateway.integration.inference.InferenceEndpointConfig endpoint) { this(endpoint.settings()); }
 
+    /** 새 프로필도 같은 오프라인 엔진을 사용하며 자료를 이미지 자원으로 대체하지 않습니다. */
+    public static HfTokenizerCounter fromProfile(com.nori.ai.gateway.core.llm.ModelProfile profile) {
+        requireOfflineMode();
+        return new HfTokenizerCounter(ProfileAssetLoader.read(profile.tokenizer()));
+    }
+
+    private HfTokenizerCounter(byte[] bytes) { tokenizer = load(bytes); }
+
     @org.springframework.beans.factory.annotation.Autowired
     public HfTokenizerCounter(com.nori.ai.gateway.integration.inference.LlmSettings configuration) {
         requireOfflineMode();

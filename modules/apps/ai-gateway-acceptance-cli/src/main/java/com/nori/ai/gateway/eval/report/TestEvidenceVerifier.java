@@ -30,6 +30,8 @@ public final class TestEvidenceVerifier {
             try {
                 LeafCatalog catalog = LeafCatalog.load(null); EvidenceRecord.validate(summary, catalog);
                 for (JsonNode record : Json.read(summaryFile).path("records")) EvidenceRecord.validate(record, catalog);
+                if (task.endsWith(":servingIntegrationTest")) for (var entry : ServingEvidenceBinding.verify(binding).entrySet())
+                    if (!entry.getValue().equals(summary.path(entry.getKey()).asText())) throw new EvalException(4, "STALE_TEST_EVIDENCE");
             } catch (EvalException e) { throw new EvalException(4, "STALE_TEST_EVIDENCE"); }
         }
     }

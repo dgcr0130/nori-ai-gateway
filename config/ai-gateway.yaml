@@ -74,29 +74,46 @@ ai:
       minSemanticCosine: 0.35
       coreTermLimit: 4
       retryCount: 1
-    llm:
-      baseUrl: http://192.168.0.77:11434/v1
-      generationModel: qwen3-vl:30b-a3b-instruct-q4_K_M
-      embeddingModel: bge-m3:latest
-      temperature: 0.0
-      contextTokens: 8192
-      requestTimeout: 60s
-      generationConcurrency: 1
-      evidenceTokens: 3072
-      budgets:
-        classify: {inputTokens: 5120, answerTokens: 768, thinkingTokens: 1280, reserveTokens: 1024}
-        compose: {inputTokens: 4608, answerTokens: 1536, thinkingTokens: 1536, reserveTokens: 512}
-      tokenCounting:
-        mode: hf
-        tokenizerFile: ${AI_GATEWAY_TOKENIZER_FILE:modules/adapter/ai-gateway-inference-adapter/src/main/resources/tokenizer/qwen3-4b-thinking-2507.tokenizer.json}
-        sha256: aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4
-        template:
-          systemPrefix: "<|im_start|>system\n"
-          userPrefix: "<|im_start|>user\n"
-          assistantPrefix: "<|im_start|>assistant\n"
-          messageSuffix: "<|im_end|>\n"
-          sameRoleSeparator: "\n\n"
-          mergeSameRole: true
-          generationPrefix: "<|im_start|>assistant\n"
-          systemContentSuffix: ""
-          contentSuffix: ""
+    capacity: {maxRunningJobs: 5, maxQueuedJobs: 20, queueWaitLimit: 60s, jobLifetimeLimit: 180s}
+    deployment: {replicas: 1}
+    inference:
+      mode: enabled
+      resourceGroups:
+        gpu-77: {maxConcurrentRequests: 1, physicalResourceId: ollama-77}
+      profiles:
+        generation:
+          tc-chat-current:
+            revision: 841714f318789a3f2890c855ad292040dc83a6d8b3a4c883401fa6cff7f0698e
+            serverModel: qwen3-vl:30b-a3b-instruct-q4_K_M
+            transport: OPENAI_CHAT_COMPLETIONS
+            responseFormat: JSON_SCHEMA
+            contextTokens: 8192
+            evidenceTokens: 3072
+            temperature: 0.0
+            requestTimeout: 60s
+            budgets:
+              classify: {inputTokens: 5120, answerTokens: 768, thinkingTokens: 1280, reserveTokens: 1024}
+              compose: {inputTokens: 4608, answerTokens: 1536, thinkingTokens: 1536, reserveTokens: 512}
+            tokenizer:
+              file: ${AI_GATEWAY_TOKENIZER_FILE:modules/adapter/ai-gateway-inference-adapter/src/main/resources/tokenizer/qwen3-4b-thinking-2507.tokenizer.json}
+              sha256: aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4
+            chatTemplate: {file: '${AI_GATEWAY_CHAT_TEMPLATE_FILE:config/model-profiles/tc-current-chat-template.json}', sha256: 4448e5ce6f2b765f1a61e1cdfaabe821411dcf460552989f2dfc53d1a88d35c8}
+            usage:
+              promptTokensOffset: 0
+              verificationCases: {file: '${AI_GATEWAY_USAGE_CASES_FILE:config/model-profiles/tc-current-usage-cases.json}', sha256: 951171acaa09c3bcd61388ecc2e65b8351f340b8a4ab285a7c863dd4ac41b1f4}
+        embedding:
+          tc-embedding-current:
+            revision: c8456725586be31798530c6970d41d1add2eab5ec6ecb6886ad2eece7770da61
+            serverModel: bge-m3:latest
+            embeddingSpaceId: bge-m3-7907646426070047a77226ac3e684fbbe8410524f7b4a74d02837e43f2146bab
+            dimensions: 1024
+            preprocessingVersion: utf8-v1
+            maxBatchSize: 32
+            maxInputBytes: 32768
+            requestTimeout: 60s
+      generation:
+        modelProfile: tc-chat-current
+        endpoints: [{id: generation-77, baseUrl: 'http://192.168.0.77:11434/v1', resourceGroup: gpu-77, maxConcurrentRequests: 1}]
+      embedding:
+        modelProfile: tc-embedding-current
+        endpoints: [{id: embedding-77, baseUrl: 'http://192.168.0.77:11434/v1', resourceGroup: gpu-77, maxConcurrentRequests: 1}]

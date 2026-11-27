@@ -1,0 +1,172 @@
+package com.nori.ai.gateway.app.config;
+
+import static org.assertj.core.api.Assertions.*;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+class RuntimeConfigGeneratorTest {
+    @TempDir Path directory;
+
+    @Test void fiveTenAndHundredUseTheSameConservativePeakAllocationAndKeepActivationUnverified() throws Exception {
+        for (int running : new int[]{5, 10, 100}) {
+            var input = read(source(running, 20));
+            var output = RuntimeConfigGenerator.generate(input);
+            assertThat(output.allocation().hikariMaximum()).isEqualTo(20);
+            assertThat(output.allocation().toolsPerPod()).isEqualTo(10);
+            assertThat(output.allocation().sseConnectionsPerPod()).isEqualTo(running + 25);
+            assertThat(output.allocation().rpcConnectionsPerPod()).isEqualTo(running + 20);
+            assertThat(output.revision()).matches("[0-9a-f]{64}");
+            assertThat(output.helm().toString()).doesNotContain("replicaCount");
+            assertThat(((Map<?, ?>) output.helm().get("aiRuntime")).get("activationRequiresFreshRuntimeVerification")).isEqualTo(true);
+            Path target = directory.resolve("generated-" + running);
+            RuntimeConfigGenerator.write(output, target);
+            try (var files = Files.list(target)) {
+                assertThat(files.map(path -> path.getFileName().toString()).toList())
+                        .containsExactlyInAnyOrder("gateway.yaml", "relay.yaml", "helm-values.yaml", "revision.txt");
+            }
+            assertThat(Files.readString(target.resolve("revision.txt"))).isEqualTo(output.revision() + "\n");
+            var reread = RuntimeConfigDocument.readCandidate(target.resolve("gateway.yaml"));
+            assertThat(RuntimeConfigGenerator.generate(reread).revision()).isEqualTo(output.revision());
+            assertThatThrownBy(() -> RuntimeConfigDocument.read(target.resolve("gateway.yaml"))).isInstanceOf(IllegalArgumentException.class);
+            RuntimeConfigGenerator.write(output, target);
+        }
+    }
+
+    @Test void zeroQueueAndLegacyAliasNormalizeToOneRevisionWhileConflictsAndOverflowFail() throws Exception {
+        String normal = source(5, 0);
+        var first = RuntimeConfigGenerator.generate(read(normal));
+        var legacy = RuntimeConfigGenerator.generate(read(normal.replace("maxQueuedJobs: 0", "queuedDepth: 0")));
+        assertThat(first.revision()).isEqualTo(legacy.revision());
+        assertThatThrownBy(() -> read(normal.replace("maxQueuedJobs: 0", "maxQueuedJobs: 0, queuedDepth: 1")))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> read(source(Integer.MAX_VALUE, 1))).isInstanceOf(ArithmeticException.class);
+        assertThatThrownBy(() -> read(normal.replace("maxRunningJobs: 5", "maxRunningJobs: 2147483648")))
+                .isInstanceOf(ArithmeticException.class);
+    }
+
+    @Test void unknownAndDuplicateKeysAndWrongTypesAreRejected() throws Exception {
+        String marker="ai: {gateway: nonsensitive-marker}\nai: {}\n";
+        var options=new org.yaml.snakeyaml.LoaderOptions();options.setAllowDuplicateKeys(false);
+        assertThatThrownBy(()->new org.yaml.snakeyaml.Yaml(new org.yaml.snakeyaml.constructor.SafeConstructor(options)).load(marker)).hasMessageContaining("nonsensitive-marker");
+        assertThatThrownBy(()->read(marker)).isInstanceOf(IllegalArgumentException.class).hasNoCause().hasMessageNotContaining("nonsensitive-marker");
+        String normal = source(5, 20);
+        assertThatThrownBy(() -> read(normal.replace("maxRunningJobs: 5", "maxRunningJobs: 5, maxRunningJobs: 10"))).isInstanceOf(RuntimeException.class);
+        assertThatThrownBy(() -> read(normal.replace("maxRunningJobs: 5", "maxRunningJobs: 5, manualTCReplicas: 2"))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> read(normal.replace("connectionBudget: 160", "connectionBudget: 160.0"))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> read(normal.replace("    deployment:", "    llm: {apiKey: literal-forbidden}\n    deployment:"))).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test void observedOrTamperedPeakEvidenceDoesNotBecomeAnEnforcedBound() throws Exception {
+        String normal = source(5, 20);
+        var input = read(normal);
+        Files.writeString(input.tcDeployment().evidenceFile(), "{}");
+        assertThatThrownBy(() -> RuntimeConfigGenerator.generate(input)).isInstanceOf(IllegalArgumentException.class);
+        String evidence = peakEvidence().replace("ENFORCED_WITH_OLD_EXECUTOR_FENCING", "OBSERVATION_ONLY");
+        Files.writeString(directory.resolve("peak.json"), evidence);
+        String substituted = normal.replace(sha(peakEvidence()), sha(evidence));
+        assertThatThrownBy(() -> RuntimeConfigGenerator.generate(read(substituted))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> read(normal.replace("peakConcurrentPods: 8", "peakConcurrentPods: 6"))).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test void currentReplicaCountNeverReplacesPeakAndInsufficientDatabaseOrMemoryIsRejected() throws Exception {
+        String normal = source(100, 20);
+        assertThatThrownBy(() -> RuntimeConfigGenerator.allocate(read(normal.replace("connectionBudget: 160", "connectionBudget: 8"))))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> RuntimeConfigGenerator.allocate(read(normal.replace("minimumIdle: 2", "minimumIdle: 21"))))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> RuntimeConfigGenerator.allocate(read(normal.replace("memoryBudgetBytesPerPod: 1048576", "memoryBudgetBytesPerPod: 16"))))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> RuntimeConfigGenerator.allocate(read(normal.replace("maxQueuedTotal: 1000", "maxQueuedTotal: 0"))))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test void regeneratedBundleReplacesOnlyOwnedOutputAndPreservesUnknownUserFiles() throws Exception {
+        Path target = directory.resolve("output");
+        RuntimeConfigGenerator.write(RuntimeConfigGenerator.generate(read(source(5, 20))), target);
+        var next = RuntimeConfigGenerator.generate(read(source(10, 20)));
+        RuntimeConfigGenerator.write(next, target);
+        assertThat(Files.readString(target.resolve("revision.txt"))).isEqualTo(next.revision() + "\n");
+        Files.writeString(target.resolve("user.txt"), "사용자 자료");
+        assertThatThrownBy(() -> RuntimeConfigGenerator.write(next, target)).isInstanceOf(IllegalArgumentException.class);
+        assertThat(Files.readString(target.resolve("user.txt"))).isEqualTo("사용자 자료");
+        try (var entries = Files.list(directory)) {
+            assertThat(entries.map(path -> path.getFileName().toString()).filter(name -> name.startsWith(".aigw-runtime-")).toList()).isEmpty();
+        }
+    }
+
+    @Test void initialLifetimeIsNotAnUnconditionalPermanentMaximum() throws Exception {
+        var input = read(source(5, 20).replace("jobLifetimeLimit: 180s", "jobLifetimeLimit: 240s"));
+        assertThat(input.capacity().lifetime()).isEqualTo(java.time.Duration.ofSeconds(240));
+        assertThat(((Map<?, ?>) RuntimeConfigGenerator.generate(input).helm().get("aiRuntime"))
+                .get("activationRequiresFreshRuntimeVerification")).isEqualTo(true);
+    }
+
+    @Test void workflowAndInferenceLimitsAreIndependentAndLimitedRevisionKeepsTheBaseRelay() throws Exception {
+        Path root=Path.of(System.getProperty("aigw.rootDir"));String canonical=Files.readString(root.resolve("config/ai-gateway.yaml"));
+        String inference=canonical.substring(canonical.indexOf("    inference:"));
+        assertThatThrownBy(()->read(source(5,20).replace("maxRunningJobs: 5","maxRunningJobs: 5, generationConcurrency: 2")+inference)).isInstanceOf(IllegalArgumentException.class);
+        for(int n:new int[]{5,10,100})for(int c:new int[]{1,5,10}) {
+            var input=read(source(n,20)+inference.replace("maxConcurrentRequests: 1","maxConcurrentRequests: "+c));
+            var output=RuntimeConfigGenerator.generate(input);
+            assertThat(output.gateway().toString()).contains("maxRunningJobs="+n,"maxConcurrentRequests="+c);
+        }
+        var base=RuntimeConfigGenerator.generate(read(source(100,20)+inference));
+        var target=RuntimeConfigGenerator.generate(read(source(5,0)+inference));
+        var limited=RuntimeConfigGenerator.limit(base,target);
+        assertThat(limited.revision()).isEqualTo(RuntimeConfigGenerator.limit(base,target).revision()).isNotEqualTo(base.revision()).isNotEqualTo(target.revision());
+        assertThat(limited.allocation()).isEqualTo(base.allocation());assertThat(limited.relayPayloadSha256()).isEqualTo(base.relayPayloadSha256());
+        var runtime=(Map<?,?>)((Map<?,?>)limited.helm().get("aiRuntime")).get("limit");
+        assertThat((Map<String,Long>)runtime.get("desiredPools")).containsEntry("JOB",5L).containsEntry("ADMISSION",5L).containsEntry("GROUP:gpu-77",1L);
+        Path output=directory.resolve("limit");RuntimeConfigGenerator.write(limited,output);RuntimeConfigDocument.readCandidate(output.resolve("gateway.yaml"));
+        RuntimeConfigGenerator.write(limited,output);
+        String original=Files.readString(output.resolve("gateway.yaml"));assertThat(original).contains("JOB: 5");Files.writeString(output.resolve("gateway.yaml"),original.replace("JOB: 5","JOB: 4"));
+        assertThatThrownBy(()->RuntimeConfigDocument.readCandidate(output.resolve("gateway.yaml"))).isInstanceOf(IllegalArgumentException.class);
+        Files.writeString(output.resolve("gateway.yaml"),original);RuntimeConfigGenerator.write(target,output);
+        assertThat(Files.readString(output.resolve("revision.txt"))).isEqualTo(target.revision()+"\n");
+    }
+
+    @Test void metadataRetainedUserEditsAreNotOverwritten() throws Exception {
+        Path target=directory.resolve("edited");RuntimeConfigGenerator.write(RuntimeConfigGenerator.generate(read(source(5,20))),target);
+        Path relay=target.resolve("relay.yaml");String before=Files.readString(relay).replace("maximum-pool-size: 20","maximum-pool-size: 19");Files.writeString(relay,before);
+        assertThatThrownBy(()->RuntimeConfigGenerator.write(RuntimeConfigGenerator.generate(read(source(10,20))),target)).isInstanceOf(IllegalArgumentException.class);
+        assertThat(Files.readString(relay)).isEqualTo(before);
+    }
+
+    private RuntimeConfigDocument read(String text) throws Exception {
+        Path file = directory.resolve("ai-gateway.yaml"); Files.writeString(file, text);
+        return RuntimeConfigDocument.read(file);
+    }
+
+    private String source(int running, int queued) throws Exception {
+        Files.writeString(directory.resolve("peak.json"), peakEvidence());
+        return """
+                ai:
+                  gateway:
+                    capacity: {maxRunningJobs: %d, maxQueuedJobs: %d, queueWaitLimit: 60s, jobLifetimeLimit: 180s}
+                    deployment: {replicas: 1}
+                    tcDeployment:
+                      replicas: 2
+                      autoscaling: {enabled: true, minReplicas: 2, maxReplicas: 6, targetCPUUtilizationPercentage: 70}
+                      rollout: {maxSurge: 1, maxUnavailable: 0}
+                      peakConcurrentPods: 8
+                      peakBoundEvidence: {file: peak.json, sha256: %s}
+                    tcDatabase: {connectionBudget: 160, existingWorkloadReservePerPod: 10, maxConnectionsPerTool: 1, minimumIdle: 2}
+                    tcTool: {maxConcurrentTotal: 80, maxQueuedTotal: 1000, queueWaitLimit: 60s}
+                    relay: {reconnectMarginPerPod: 5, bufferBytesPerConnection: 1024, memoryBudgetBytesPerPod: 1048576, containerMemoryBytesPerPod: 1073741824, existingWorkloadReserveBytesPerPod: 268435456}
+                    gatewayDatabase: {connectionBudget: 20, peakConcurrentInstances: 2, maximumPoolSize: 10, minimumIdle: 2}
+                """.formatted(running, queued, sha(peakEvidence()));
+    }
+    private String peakEvidence() {
+        // 이 자료는 산출기 회귀 fixture이며 실제 운영의 강제 상한을 승인하는 근거가 아닙니다.
+        return """
+                {"schemaVersion":1,"peakConcurrentPods":8,"namespace":"tc","deployment":"tc-ui-backend",
+                 "scopeSha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                 "assurance":"ENFORCED_WITH_OLD_EXECUTOR_FENCING"}
+                """;
+    }
+    private String sha(String text) { return RuntimeConfigGenerator.hash(text.getBytes(java.nio.charset.StandardCharsets.UTF_8)); }
+}

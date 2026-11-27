@@ -32,7 +32,8 @@ import org.springframework.context.annotation.Configuration;
  */
 @Configuration(proxyBeanMethods = false)
 @ConditionalOnProperty(name = "ai.gateway.inference.mode", havingValue = "enabled")
-public class InferenceModelConfiguration {
+public class InferenceModelConfiguration implements org.springframework.beans.factory.DisposableBean {
+    private final java.util.List<HttpClient> managedTransports=new java.util.ArrayList<>();
     /**
      * 자격을 생략한 서버에도 SDK {@code ClientOptions.Builder} 는 credential 이 없으면 생성을 거부한다
      * ("At least one credential source must be specified"). SDK 생성 전용 고정 값이며 전송 직전에 제거하고 설정한 자격만 넣는다.
@@ -44,10 +45,19 @@ public class InferenceModelConfiguration {
     static final Timeout TIMEOUT = Timeout.builder().connect(CONNECT_TIMEOUT).read(REQUEST_TIMEOUT).write(REQUEST_TIMEOUT).request(REQUEST_TIMEOUT).build();
 
     @Bean OpenAIClient inferenceOpenAiClient(InferenceEndpointConfig endpoint) {
+        return managedClient(endpoint);
+    }
+    private OpenAIClient managedClient(InferenceEndpointConfig endpoint) { return openAiClient(endpoint,transport->{managedTransports.add(transport);return transport;}); }
+    @Override public void destroy() { try { for(var transport:managedTransports)transport.close(); } finally { managedTransports.clear(); } }
+
+    /** 적합성 시험도 생산 전송 설정을 사용하며 관측기는 본문을 출력하지 않고 실제 송신 바이트만 계수합니다. */
+    static OpenAIClient openAiClient(InferenceEndpointConfig endpoint, java.util.function.UnaryOperator<HttpClient> observer) {
         // pool 을 두지 않아 끊긴 유휴 연결을 재사용하다 실패하는 경로를 없앤다(재전송 불가 본문과 함께 쓴다).
         var timeout = timeout(endpoint.settings().requestTimeout());
-        var transport = SpringAiOpenAiHttpClient.builder().timeout(timeout).maxIdleConnections(0).keepAliveDuration(Duration.ofSeconds(1)).build();
-        return new OpenAIClientImpl(ClientOptions.builder().httpClient(new SingleAttemptHttpClient(transport, endpoint.apiKey(), endpoint.settings().requestTimeout())).baseUrl(endpoint.sdkBaseUrl())
+        var builder = SpringAiOpenAiHttpClient.builder().timeout(timeout).maxIdleConnections(0).keepAliveDuration(Duration.ofSeconds(1));
+        if(endpoint.tls()!=null)builder.sslSocketFactory(endpoint.tls().socketFactory()).trustManager(endpoint.tls().trustManager());
+        var transport=builder.build();
+        return new OpenAIClientImpl(ClientOptions.builder().httpClient(observer.apply(new SingleAttemptHttpClient(transport, endpoint.apiKey(), endpoint.settings().requestTimeout()))).baseUrl(endpoint.sdkBaseUrl())
             .apiKey(NO_AUTH_PLACEHOLDER).maxRetries(0).timeout(timeout).logLevel(LogLevel.OFF).build());
     }
 
@@ -59,7 +69,14 @@ public class InferenceModelConfiguration {
             .build();
     }
 
-    @Bean OpenAiEmbeddingModel openAiEmbeddingModel(OpenAIClient inferenceOpenAiClient, InferenceEndpointConfig endpoint) {
+    @Bean OpenAiEmbeddingModel configuredEmbeddingModel(OpenAIClient inferenceOpenAiClient,InferenceEndpointConfig endpoint,org.springframework.core.env.Environment environment) {
+        var selected=ModelProfileSettings.selected(environment);
+        if(selected==null)return openAiEmbeddingModel(inferenceOpenAiClient,endpoint);
+        var embeddingEndpoint=InferenceEndpointConfig.fromSettings(ModelProfileSettings.embeddingSettings(selected,endpoint.settings()),selected.embeddingEndpoint());
+        return openAiEmbeddingModel(managedClient(embeddingEndpoint),embeddingEndpoint);
+    }
+
+    OpenAiEmbeddingModel openAiEmbeddingModel(OpenAIClient inferenceOpenAiClient, InferenceEndpointConfig endpoint) {
         return OpenAiEmbeddingModel.builder().openAiClient(inferenceOpenAiClient)
             .options(OpenAiEmbeddingOptions.builder().encodingFormat(OpenAiEmbeddingOptions.EncodingFormat.FLOAT).baseUrl(endpoint.sdkBaseUrl())
                 .apiKey(NO_AUTH_PLACEHOLDER).model(endpoint.settings().embeddingModel()).maxRetries(0).timeout(endpoint.settings().requestTimeout()).build())
