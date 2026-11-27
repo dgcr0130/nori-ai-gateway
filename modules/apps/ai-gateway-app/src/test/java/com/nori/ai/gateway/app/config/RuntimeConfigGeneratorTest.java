@@ -136,6 +136,27 @@ class RuntimeConfigGeneratorTest {
         assertThat(Files.readString(relay)).isEqualTo(before);
     }
 
+    @Test void directoryAliasNeverMovesOrDeletesItsResolvedTargetBundle() throws Exception {
+        Path outside=directory.resolve("preserved-target"),link=directory.resolve("output-link");
+        var first=RuntimeConfigGenerator.generate(read(source(5,20)));RuntimeConfigGenerator.write(first,outside);
+        var original=new java.util.HashMap<String,byte[]>();try(var files=Files.list(outside)){for(Path file:files.toList())original.put(file.getFileName().toString(),Files.readAllBytes(file));}
+        boolean windows=System.getProperty("os.name").startsWith("Windows");
+        if(windows) {
+            var builder=new ProcessBuilder("powershell.exe","-NoProfile","-NonInteractive","-Command","New-Item -ItemType Junction -Path $env:AIGW_JUNCTION_LINK -Target $env:AIGW_JUNCTION_TARGET -ErrorAction Stop | Out-Null");
+            builder.environment().put("AIGW_JUNCTION_LINK",link.toString());builder.environment().put("AIGW_JUNCTION_TARGET",outside.toString());
+            assertThat(builder.redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.INHERIT).start().waitFor()).isZero();
+        } else Files.createSymbolicLink(link,outside);
+        try {
+            if(windows)assertThat(Files.isSymbolicLink(link)).isFalse();
+            assertThat(link.toRealPath()).isEqualTo(outside.toRealPath());
+            assertThatThrownBy(()->RuntimeConfigGenerator.write(first,link)).isInstanceOf(IllegalArgumentException.class);
+            var next=RuntimeConfigGenerator.generate(read(source(10,20)));
+            assertThatThrownBy(()->RuntimeConfigGenerator.write(next,link)).isInstanceOf(IllegalArgumentException.class);
+            for(var file:original.entrySet())assertThat(Files.readAllBytes(outside.resolve(file.getKey()))).isEqualTo(file.getValue());
+        } finally {Files.deleteIfExists(link);}
+        assertThat(Files.exists(link,java.nio.file.LinkOption.NOFOLLOW_LINKS)).isFalse();
+    }
+
     private RuntimeConfigDocument read(String text) throws Exception {
         Path file = directory.resolve("ai-gateway.yaml"); Files.writeString(file, text);
         return RuntimeConfigDocument.read(file);

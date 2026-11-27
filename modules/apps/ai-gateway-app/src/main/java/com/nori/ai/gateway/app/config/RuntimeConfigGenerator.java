@@ -154,6 +154,7 @@ public final class RuntimeConfigGenerator {
         boolean exists = Files.exists(target);
         if (exists) {
             if (!Files.isDirectory(target)) throw invalid("산출 경로가 디렉터리가 아닙니다");
+            if (!target.toRealPath().equals(target)) throw invalid("기존 산출 경로의 reparse 대상은 교체할 수 없습니다");
             try (var entries = Files.list(target)) {
                 if (!entries.map(path -> path.getFileName().toString()).collect(java.util.stream.Collectors.toSet()).equals(files.keySet()))
                     throw invalid("기존 사용자 파일이 있는 산출 경로");

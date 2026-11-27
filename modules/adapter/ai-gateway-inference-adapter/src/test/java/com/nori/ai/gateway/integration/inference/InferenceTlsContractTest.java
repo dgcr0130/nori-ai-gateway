@@ -20,7 +20,8 @@ class InferenceTlsContractTest {
     @Test void referencedTrustStorePreservesHostnameChecksAndTheConfiguredBasePath() throws Exception {
         // 이 비밀이 아닌 시험 값은 JUnit 소유의 일회성 인증서에만 사용합니다.
         String password=" fixture-password ";Path keys=directory.resolve("server.p12"),trust=directory.resolve("trust.p12"),passwordFile=directory.resolve("trust-password");
-        var process=new ProcessBuilder(Path.of(System.getProperty("java.home"),"bin","keytool.exe").toString(),"-genkeypair","-alias","server","-keyalg","RSA","-keysize","2048","-validity","1","-dname","CN=localhost","-ext","SAN=dns:localhost","-storetype","PKCS12","-keystore",keys.toString(),"-storepass",password,"-keypass",password,"-noprompt").redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start();
+        String keytool=System.getProperty("os.name").startsWith("Windows")?"keytool.exe":"keytool";
+        var process=new ProcessBuilder(Path.of(System.getProperty("java.home"),"bin",keytool).toString(),"-genkeypair","-alias","server","-keyalg","RSA","-keysize","2048","-validity","1","-dname","CN=localhost","-ext","SAN=dns:localhost","-storetype","PKCS12","-keystore",keys.toString(),"-storepass",password,"-keypass",password,"-noprompt").redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start();
         assertThat(process.waitFor()).isZero();
         var store=KeyStore.getInstance(keys.toFile(),password.toCharArray());var anchors=KeyStore.getInstance("PKCS12");anchors.load(null,password.toCharArray());anchors.setCertificateEntry("server",store.getCertificate("server"));
         try(var output=Files.newOutputStream(trust)){anchors.store(output,password.toCharArray());}Files.writeString(passwordFile,password+"\r\n");
