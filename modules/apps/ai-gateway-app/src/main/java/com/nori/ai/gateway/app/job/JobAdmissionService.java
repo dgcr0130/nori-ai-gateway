@@ -57,16 +57,17 @@ public final class JobAdmissionService {
     private final Optional<PausePointRegistry> pauses;
     private final org.springframework.context.ApplicationEventPublisher publisher;
     private final AuditRecorder audit;
+    private final com.nori.ai.gateway.core.port.RuntimeReservationPort reservations;
     private final JsonMapper json=JsonMapper.builder().enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS).build();
     private final java.util.concurrent.atomic.AtomicInteger uniqueFallbacks=new java.util.concurrent.atomic.AtomicInteger();
     public int uniqueFallbackCount(){return uniqueFallbacks.get();}
     public JobAdmissionService(PlatformTransactionManager manager,QueueMaintenanceRepository control,IdempotentAdmissionLookup lookup,
             InferenceReadiness readiness,Optional<InferenceReadinessService> inferenceStates,CapacityProfile capacity,QueueJobRepository queue,ConversationRepository conversations,
             MessageRepository messages,JobRepository jobs,JobEventRepository events,ContentSanitizer sanitizer,
-            Optional<TestHookRegistry> hooks,Optional<PausePointRegistry> pauses,org.springframework.context.ApplicationEventPublisher publisher,ReadinessGate recovery,AuditRecorder audit){
+            Optional<TestHookRegistry> hooks,Optional<PausePointRegistry> pauses,org.springframework.context.ApplicationEventPublisher publisher,ReadinessGate recovery,AuditRecorder audit,com.nori.ai.gateway.core.port.RuntimeReservationPort reservations){
         transactions=new TransactionTemplate(manager);transactions.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         this.control=control;this.lookup=lookup;this.readiness=readiness;this.inferenceStates=inferenceStates;this.capacity=capacity;this.queue=queue;this.conversations=conversations;
-        this.messages=messages;this.jobs=jobs;this.events=events;this.sanitizer=sanitizer;this.hooks=hooks;this.pauses=pauses;this.publisher=publisher;this.recovery=recovery;this.audit=Objects.requireNonNull(audit);
+        this.messages=messages;this.jobs=jobs;this.events=events;this.sanitizer=sanitizer;this.hooks=hooks;this.pauses=pauses;this.publisher=publisher;this.recovery=recovery;this.audit=Objects.requireNonNull(audit);this.reservations=Objects.requireNonNull(reservations);
     }
     public Accepted accept(VerifiedSystemScope scope,AdmissionRequest request){
         try(var logContext=com.nori.ai.gateway.app.observability.LogContext.open(org.slf4j.MDC.getCopyOfContextMap())) {
@@ -85,7 +86,7 @@ public final class JobAdmissionService {
             var existing=lookup.find(scope,request.idempotencyKey(),digest);if(existing.isPresent()){replayed[0]=true;return existing.get();}
             if(!recovery.admissionReady())throw new Rejected(503,"INFERENCE_UNAVAILABLE",60);
             var inferenceBlock=inferenceBlock();if(inferenceBlock.isPresent())throw new Rejected(503,inferenceBlock.get().name(),60);
-            int queued=queue.count("QUEUED");if(queued>=capacity.queuedDepth())throw new Rejected(503,"QUEUE_FULL",60);
+            int queued=queue.count("QUEUED");
             hooks.ifPresent(TestHookRegistry::beginAdmission);
             String conversation=request.conversationId();
             if(conversation==null){conversation=UUID.randomUUID().toString();if(!conversations.insert(scope,conversation))throw new IllegalStateException("대화를 저장할 수 없습니다");}
@@ -97,6 +98,8 @@ public final class JobAdmissionService {
             if(!messages.insert(scope,conversation,new MessageRepository.Message(messageId,"user",sanitized.text(),json.writeValueAsString(request.requestFields().getOrDefault("resourceRefs",List.of())),"[]",null,null)))throw new Rejected(404,null,0);
             if(!conversations.touchAtMessage(scope,conversation,messageId))throw new Rejected(404,null,0);
             if(!jobs.insert(scope,new JobRepository.NewJob(jobId,conversation,request.idempotencyKey(),digest,request.path(),messageId,request.requestFields()),request.delegation()))throw new Rejected(404,null,0);
+            try { reservations.reserve(scope,jobId); }
+            catch(com.nori.ai.gateway.core.port.RuntimeReservationPort.Unavailable unavailable){throw new Rejected(503,unavailable.full()?"QUEUE_FULL":"INFERENCE_UNAVAILABLE",60);}
             if(!events.insert(scope,jobId,"job.queued","{\"jobId\":\""+jobId+"\"}",false))throw new IllegalStateException("접수 이벤트를 저장할 수 없습니다");
             // 같은 접수 tx에서 인입 요청 span의 traceId로 원점을 남깁니다. 실패하면 접수 전체가 되돌아갑니다.
             audit.write(AuditEvent.jobAccepted(scope,io.opentelemetry.api.trace.Span.current().getSpanContext().getTraceId(),conversation,jobId));

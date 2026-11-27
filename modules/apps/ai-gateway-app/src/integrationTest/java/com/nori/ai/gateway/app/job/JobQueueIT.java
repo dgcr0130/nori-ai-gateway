@@ -4,6 +4,7 @@ import com.nori.ai.gateway.app.hooks.*;
 import com.nori.ai.gateway.core.job.*;
 import com.nori.ai.gateway.core.registry.TaskType;
 import com.nori.ai.gateway.persistence.queue.JobTerminalCommitter;
+import com.nori.ai.gateway.persistence.queue.RuntimeConfigRepository;
 import com.nori.ai.gateway.persistence.repository.JobRepository;
 import java.time.*;
 import java.util.*;
@@ -27,6 +28,11 @@ class JobQueueIT extends P09QueueSupport {
         assertThat(tx.<Boolean>execute(status->queue.start(running.jobId(),NOW))).isFalse();assertThat(startedCount(running.jobId())).isOne();
         var cancelled=admit("actor","cancel-before-start",Set.of());assertThat(context.getBean(JobCancellationService.class).cancel(scope("actor"),cancelled.jobId())).isTrue();
         assertThat(tx.<Boolean>execute(status->queue.start(cancelled.jobId(),NOW))).isFalse();assertThat(startedCount(cancelled.jobId())).isZero();
+        // 이미 실행 중인 1개와 별개로 rollback 대상의 실제 실행 여유를 명시적으로 준비합니다.
+        var runtime=context.getBean(RuntimeConfigRepository.class);String hash="a".repeat(64),relay="c".repeat(64);
+        runtime.prepare(new RuntimeConfigRepository.Revision("rollback-runtime",hash,"{}","fixture","pipeline","job","commit",hash,relay,hash,hash,"fixture-v2",2,6,60,180));
+        assertThat(runtime.begin("rollback-expand","rollback-request",runtime.snapshot().version(),"rollback-runtime",null)).isTrue();
+        assertThat(runtime.activateTarget("rollback-expand",0,new RuntimeConfigRepository.Ack("rollback-request",0,"rollback-runtime",relay,hash))).isTrue();
         var rollback=admit("actor","rollback-start",Set.of());
         tx.executeWithoutResult(status->{assertThat(queue.start(rollback.jobId(),NOW)).isTrue();status.setRollbackOnly();});
         assertThat(state(rollback.jobId())).isEqualTo("QUEUED");assertThat(startedCount(rollback.jobId())).isZero();

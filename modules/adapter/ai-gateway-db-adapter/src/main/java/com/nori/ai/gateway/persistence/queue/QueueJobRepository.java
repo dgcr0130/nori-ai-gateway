@@ -9,23 +9,25 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 
 public final class QueueJobRepository {
     private final JdbcClient jdbc;
-    private static final String COLUMNS = "j.owner_system,j.actor_ref,j.request_perm,j.request_pdg,j.id,j.created_at,j.conversation_id,j.status";
+    private static final String COLUMNS = "j.owner_system,j.actor_ref,j.request_perm,j.request_pdg,j.id,j.created_at,j.conversation_id,j.status,r.queue_deadline,r.job_deadline";
     public QueueJobRepository(JdbcClient jdbc) { this.jdbc = jdbc; }
     public int count(String status) {
         if (!Set.of("QUEUED","RUNNING").contains(status)) throw new IllegalArgumentException("큐 상태가 잘못되었습니다");
         return jdbc.sql("SELECT count(*) FROM gw.job WHERE status=:status").param("status",status).query(Integer.class).single();
     }
     public List<JobScopeRecord> nonterminal() {
-        return jdbc.sql("SELECT " + COLUMNS + " FROM gw.job j JOIN gw.conversation c ON c.id=j.conversation_id AND c.owner_system=j.owner_system WHERE j.status IN ('QUEUED','RUNNING') ORDER BY j.seq")
+        return jdbc.sql("SELECT " + COLUMNS + " FROM gw.job j JOIN gw.conversation c ON c.id=j.conversation_id AND c.owner_system=j.owner_system LEFT JOIN gw.job_runtime r ON r.job_id=j.id WHERE j.status IN ('QUEUED','RUNNING') ORDER BY j.seq")
             .query(QueueJobRepository::map).list();
     }
     public Optional<JobScopeRecord> nextQueued() {
         if (!TransactionSynchronizationManager.isActualTransactionActive()) throw new IllegalStateException("디스패치 트랜잭션이 필요합니다");
-        return jdbc.sql("SELECT " + COLUMNS + " FROM gw.job j JOIN gw.conversation c ON c.id=j.conversation_id AND c.owner_system=j.owner_system WHERE j.status='QUEUED' AND j.cancel_requested_at IS NULL ORDER BY j.seq LIMIT 1 FOR UPDATE OF j")
+        new RuntimeReservationRepository(jdbc).normalizeUnused(64);
+        return jdbc.sql("SELECT " + COLUMNS + " FROM gw.job j JOIN gw.conversation c ON c.id=j.conversation_id AND c.owner_system=j.owner_system JOIN gw.job_runtime r ON r.job_id=j.id WHERE j.status='QUEUED' AND j.cancel_requested_at IS NULL AND r.admission_held AND NOT EXISTS(SELECT 1 FROM gw.conversation_execution e WHERE e.conversation_id=j.conversation_id) AND NOT EXISTS(SELECT 1 FROM gw.job older WHERE older.conversation_id=j.conversation_id AND older.seq<j.seq AND older.status IN ('QUEUED','RUNNING')) ORDER BY j.seq LIMIT 1 FOR UPDATE OF j SKIP LOCKED")
             .query(QueueJobRepository::map).optional();
     }
     public boolean start(String jobId, Instant now) {
         if (!TransactionSynchronizationManager.isActualTransactionActive()) throw new IllegalStateException("디스패치 트랜잭션이 필요합니다");
+        if(!new RuntimeReservationRepository(jdbc).claim(jobId,now))return false;
         return jdbc.sql("""
             WITH started AS (
                 UPDATE gw.job SET status='RUNNING',started_at=:now WHERE id=:id AND status='QUEUED'
@@ -38,6 +40,6 @@ public final class QueueJobRepository {
     private static JobScopeRecord map(ResultSet rs, int row) throws SQLException {
         return new JobScopeRecord(OwnerSystem.valueOf(rs.getString(1)),rs.getString(2),
             Set.copyOf(Arrays.asList((String[])rs.getArray(3).getArray())),rs.getString(4),rs.getString(5),rs.getTimestamp(6).toInstant(),
-            rs.getString(7),rs.getString(8));
+            rs.getString(7),rs.getString(8),rs.getTimestamp(9)==null?null:rs.getTimestamp(9).toInstant(),rs.getTimestamp(10)==null?null:rs.getTimestamp(10).toInstant());
     }
 }

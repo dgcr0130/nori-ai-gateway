@@ -15,12 +15,17 @@ class CapacityProfileValidationTest {
     @Test void exactInitialProfileBindsAndEveryMissingFieldFails(){
         runner().withPropertyValues(valid()).run(c->{assertThat(c).hasNotFailed();assertThat(c.getBean(CapacityProfile.class).queuedDepth()).isEqualTo(4);});
         for(int omitted=0;omitted<valid().length;omitted++){
+            if(omitted==1)continue;
             var input=new java.util.ArrayList<>(java.util.List.of(valid()));input.remove(omitted);runner().withPropertyValues(input.toArray(String[]::new)).run(c->assertThat(c).hasFailed());
         }
     }
     @Test void zeroNegativeFractionalAndOpenEnumValuesFail(){
-        for(String value:new String[]{"0","-1","1.5"})for(String key:new String[]{"max-running-jobs","generation-concurrency","queued-depth"})runner().withPropertyValues(valid()).withPropertyValues("ai.gateway.capacity."+key+"="+value).run(c->assertThat(c).hasFailed());
+        for(String value:new String[]{"0","-1","1.5"})for(String key:new String[]{"max-running-jobs","generation-concurrency","queued-depth"}){if(value.equals("0")&&key.equals("queued-depth"))continue;runner().withPropertyValues(valid()).withPropertyValues("ai.gateway.capacity."+key+"="+value).run(c->assertThat(c).hasFailed());}
         for(String value:new String[]{"0s","-1s","0.5s","1.5s"})runner().withPropertyValues(valid()).withPropertyValues("ai.gateway.capacity.queue-wait-limit="+value).run(c->assertThat(c).hasFailed());
         runner().withPropertyValues(valid()).withPropertyValues("ai.gateway.inference.mode=optional").run(c->assertThat(c).hasFailed());
+    }
+    @Test void zeroQueueAndIndependentWorkflowCapacityBind(){
+        var properties=java.util.Arrays.stream(valid()).filter(value->!value.contains("generation-concurrency")&&!value.contains("queued-depth")).toArray(String[]::new);
+        for(int running:new int[]{5,10,100})runner().withPropertyValues(properties).withPropertyValues("ai.gateway.capacity.max-running-jobs="+running,"ai.gateway.capacity.max-queued-jobs=0").run(c->{assertThat(c).hasNotFailed();assertThat(c.getBean(CapacityProfile.class).queuedDepth()).isZero();});
     }
 }

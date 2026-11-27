@@ -22,6 +22,10 @@ public final class SchemaVersionGuard implements ApplicationRunner, Ordered {
             .query(String.class).list().stream().map(MigrationVersion::fromVersion).max(MigrationVersion::compareTo)
             .orElseThrow(() -> new IllegalStateException("성공한 스키마 이력이 없습니다"));
         if (!expected.equals(actual)) throw new IllegalStateException("스키마 버전이 애플리케이션과 일치하지 않습니다");
+        if(actual.compareTo(MigrationVersion.fromVersion("9"))>=0) {
+            if(!jdbc.sql("SELECT worker_protocol=2 FROM gw.runtime_active WHERE id=1").query(Boolean.class).single())throw new IllegalStateException("실행 protocol이 호환되지 않습니다");
+            if(jdbc.sql("SELECT EXISTS(SELECT 1 FROM gw.legacy_runtime_jobs)").query(Boolean.class).single())throw new IllegalStateException("기존 대기 전환과 실행 drain이 완료되지 않았습니다");
+        }
     }
     public static MigrationVersion latestClasspathVersion() {
         try {

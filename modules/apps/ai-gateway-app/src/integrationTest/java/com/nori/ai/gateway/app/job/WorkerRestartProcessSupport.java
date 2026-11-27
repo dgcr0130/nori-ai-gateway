@@ -23,6 +23,7 @@ abstract class WorkerRestartProcessSupport extends StackContextSupport {
     protected Path state;
     @BeforeEach void prepareProcess()throws Exception{
         database=new PgTestDatabase(System.getProperty("aigw.pgTestImage"),Path.of(System.getProperty("aigw.rootDir"))).start();database.bootstrap();database.migrate();prepareSecurityCredentials();
+        try(var connection=database.connection(database.user())){com.nori.ai.gateway.persistence.testing.RuntimeTestFixture.activate(connection,1,4);}
         Files.writeString(securityDirectory.resolve("hook.sha256"),HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(hookToken.getBytes(java.nio.charset.StandardCharsets.UTF_8)))+"\n");
         jdbc=JdbcClient.create(new DriverManagerDataSource(database.jdbcUrl(),database.user(),database.passwordFor(database.user())));
         state=securityDirectory.resolve("state");harness=new AppProcessHarness(hookToken);launch(NOW);

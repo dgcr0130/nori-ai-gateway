@@ -45,9 +45,9 @@ public final class JobTerminalCommitter {
     private boolean commitAttempt(String jobId,TerminalSpec requested) {
         long[] event = {0};
         boolean won = Boolean.TRUE.equals(new TransactionTemplate(manager).execute(tx -> {
-            var rows = jdbc.sql("SELECT j.owner_system,j.actor_ref,j.conversation_id,j.created_at,j.status,j.cancel_requested_at,j.request_message_id,j.seq FROM gw.job j JOIN gw.conversation c ON c.id=j.conversation_id AND c.owner_system=j.owner_system WHERE j.id=:id AND j.status IN ('QUEUED','RUNNING') AND (:queuedOnly=false OR j.status='QUEUED') FOR UPDATE OF j,c")
+            var rows = jdbc.sql("SELECT j.owner_system,j.actor_ref,j.conversation_id,j.created_at,j.status,j.cancel_requested_at,j.request_message_id,j.seq,r.job_deadline FROM gw.job j JOIN gw.conversation c ON c.id=j.conversation_id AND c.owner_system=j.owner_system LEFT JOIN gw.job_runtime r ON r.job_id=j.id WHERE j.id=:id AND j.status IN ('QUEUED','RUNNING') AND (:queuedOnly=false OR j.status='QUEUED') FOR UPDATE OF j,c")
                 .param("queuedOnly",requested.terminalCause()==TerminalSpec.Cause.QUEUE_TIMEOUT)
-                .param("id",jobId).query((rs,n) -> new Object[]{rs.getString(1),rs.getString(2),rs.getString(3),rs.getTimestamp(4).toInstant(),rs.getString(5),rs.getTimestamp(6),rs.getString(7),rs.getLong(8)}).list();
+                .param("id",jobId).query((rs,n) -> new Object[]{rs.getString(1),rs.getString(2),rs.getString(3),rs.getTimestamp(4).toInstant(),rs.getString(5),rs.getTimestamp(6),rs.getString(7),rs.getLong(8),rs.getTimestamp(9)==null?null:rs.getTimestamp(9).toInstant()}).list();
             if (rows.isEmpty()) {
                 // 재종결은 새 이벤트를 만들지 않지만 같은 소유 Job의 스냅샷 내용은 검증합니다.
                 requested.commitData().filter(d->d.snapshot().isPresent()).ifPresent(d->{
@@ -66,7 +66,7 @@ public final class JobTerminalCommitter {
             TerminalSpec spec=requested;
             if(Set.of(TerminalSpec.Cause.NORMAL,TerminalSpec.Cause.START_GATE_DENIED,TerminalSpec.Cause.START_GATE_UNAVAILABLE).contains(spec.terminalCause())){
                 if(row[5]!=null)spec=TerminalSpec.forCause(TerminalSpec.Cause.CANCELLED);
-                else if("RUNNING".equals(row[4])&&policyNow.isAfter(((Instant)row[3]).plus(lifetime)))spec=TerminalSpec.forCause(TerminalSpec.Cause.JOB_TIMEOUT);
+                else if("RUNNING".equals(row[4])&&policyNow.isAfter(row[8]==null?((Instant)row[3]).plus(lifetime):(Instant)row[8]))spec=TerminalSpec.forCause(TerminalSpec.Cause.JOB_TIMEOUT);
             }
             var terminal=spec;
             var data=spec.terminalCause()==TerminalSpec.Cause.NORMAL?spec.commitData():Optional.<TerminalSpec.CommitData>empty();
@@ -77,6 +77,7 @@ public final class JobTerminalCommitter {
                 """).param("status",spec.jobStatus().name()).param("now",Timestamp.from(now)).param("error",spec.errorCode()==null?null:spec.errorCode().name())
                 .param("result",spec.resultStatus()==null?null:jobId).param("id",jobId).update();
             if (updated==0) return false;
+            new RuntimeReservationRepository(jdbc).release(jobId);
             if (spec.resultStatus()!=null) jdbc.sql("INSERT INTO gw.result(job_id,owner_system,status,error_code,payload,result_source_deps,created_at) VALUES (:id,:owner,:status,:error,CAST(:payload AS jsonb),CAST(:deps AS jsonb),:now)")
                 .param("id",jobId).param("owner",row[0]).param("status",spec.resultStatus().name()).param("error",spec.errorCode()==null?null:spec.errorCode().name())
                 .param("payload",encode(spec.resultPayload())).param("deps",encode(spec.resultSourceDeps())).param("now",Timestamp.from(now)).update();

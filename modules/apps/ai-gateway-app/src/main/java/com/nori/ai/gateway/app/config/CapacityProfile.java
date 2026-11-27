@@ -11,6 +11,7 @@ public record CapacityProfile(@NotNull @Positive Integer maxRunningJobs, @Positi
         @NotNull @PositiveOrZero Integer queuedDepth, @NotNull Duration queueWaitLimit, @NotNull Duration jobLifetimeLimit,
         @PositiveOrZero Integer maxQueuedJobs) {
     public CapacityProfile(Integer running,Integer generation,Integer queued,Duration wait,Duration lifetime) { this(running,generation,queued,wait,lifetime,null); }
+    @org.springframework.boot.context.properties.bind.ConstructorBinding
     public CapacityProfile {
         if(queuedDepth!=null && maxQueuedJobs!=null && !queuedDepth.equals(maxQueuedJobs)) throw new IllegalArgumentException("대기 정원 구·신 키가 충돌합니다");
         if(maxQueuedJobs!=null) queuedDepth=maxQueuedJobs;

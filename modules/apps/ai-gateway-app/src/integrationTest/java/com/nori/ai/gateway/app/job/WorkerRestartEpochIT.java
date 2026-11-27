@@ -28,7 +28,7 @@ class WorkerRestartEpochIT extends P09QueueSupport {
         var parent=JdbcClient.create(new DriverManagerDataSource(database.jdbcUrl(),database.user(),database.passwordFor(database.user())));
         for(String which:List.of("a","b","c","d","e","f","g","h")){
             context.close();context=null;
-            parent.sql("TRUNCATE gw.conversation,gw.audit_event,gw.instance_epoch CASCADE").update();
+            clearFixture(parent);
             restoreMode=Set.of("c","d","h").contains(which);handler=which.equals("f");lateCalls=0;restoreCalls=0;
             boolean data=!Set.of("a","c").contains(which);
             if(data){
@@ -41,6 +41,14 @@ class WorkerRestartEpochIT extends P09QueueSupport {
                         .param("now",java.sql.Timestamp.from(NOW)).param("request",java.util.UUID.randomUUID().toString()).param("id","epoch-"+status).update();
                 }
                 for(int n=0;n<2;n++)parent.sql("INSERT INTO gw.cache_entry(key_digest,owner_system,actor_ref,pdg,conversation_id,capability_id,value,source_deps,expires_at) VALUES (:key,'TC','actor',:pdg,'epoch-c','fixture','{}','{}',:expiry)").param("key","cache"+n).param("pdg",P09TestPorts.PDG).param("expiry",java.sql.Timestamp.from(NOW.plusSeconds(1000))).update();
+                try(var connection=database.connection(database.user())){com.nori.ai.gateway.persistence.testing.RuntimeTestFixture.activate(connection,1,4);}
+                parent.sql("""
+                    INSERT INTO gw.job_runtime(job_id,owner_system,actor_ref,conversation_id,config_revision,reservation_kind,limit_epoch,job_held,queue_deadline,job_deadline)
+                    SELECT id,owner_system,actor_ref,conversation_id,'test-runtime',CASE status WHEN 'RUNNING' THEN 'RUN_RESERVED' ELSE 'WAIT_RESERVED' END,1,status='RUNNING',created_at+interval '60 seconds',created_at+interval '180 seconds' FROM gw.job
+                    """).update();
+                parent.sql("UPDATE gw.capacity_pool SET held=CASE pool_key WHEN 'ADMISSION' THEN 2 ELSE 1 END WHERE pool_key IN ('ADMISSION','JOB')").update();
+                parent.sql("INSERT INTO gw.conversation_execution(owner_system,actor_ref,conversation_id,job_id,attempt) VALUES('TC','actor','epoch-c','epoch-RUNNING',0)").update();
+                parent.sql("DELETE FROM gw.instance_epoch").update();
             }
             if(!Set.of("a","b","c").contains(which))parent.sql("INSERT INTO gw.instance_epoch(id,db_system_identifier,recorded_at,restore_completed_at) VALUES (1,:identifier,:now,:completed)").param("identifier",Set.of("e","f").contains(which)?"different-identifier":identifier).param("now",java.sql.Timestamp.from(NOW.minusSeconds(1))).param("completed",which.equals("h")?java.sql.Timestamp.from(NOW):null).update();
             String before=databaseHash(parent);
@@ -61,9 +69,13 @@ class WorkerRestartEpochIT extends P09QueueSupport {
             }
             // 다음 모드 fixture를 쓰기 전에 정상 컨텍스트의 스케줄러부터 중지합니다.
             if(context!=null){context.close();context=null;}
-            if(Set.of("b","c","d").contains(which)){restoreMode=false;handler=false;parent.sql("TRUNCATE gw.conversation,gw.audit_event,gw.instance_epoch CASCADE").update();startApplication(extraSources());}
-            else if(!which.equals("h")){restoreMode=false;handler=false;parent.sql("TRUNCATE gw.conversation,gw.audit_event,gw.instance_epoch CASCADE").update();startApplication(extraSources());}
+            if(Set.of("b","c","d").contains(which)){restoreMode=false;handler=false;clearFixture(parent);startApplication(extraSources());}
+            else if(!which.equals("h")){restoreMode=false;handler=false;clearFixture(parent);startApplication(extraSources());}
         }
+    }
+    private void clearFixture(JdbcClient parent){
+        parent.sql("TRUNCATE gw.conversation,gw.audit_event,gw.instance_epoch,gw.runtime_active,gw.runtime_operation,gw.tc_deployment_guard,gw.config_revision,gw.capacity_pool CASCADE").update();
+        parent.sql("INSERT INTO gw.runtime_active(id) VALUES(1)").update();parent.sql("INSERT INTO gw.capacity_pool(pool_key,desired) VALUES('ADMISSION',0),('JOB',0)").update();
     }
     private String databaseHash(JdbcClient jdbc)throws Exception{
         var tables=jdbc.sql("SELECT table_schema,table_name FROM information_schema.tables WHERE table_schema IN ('gw','kn') AND table_type='BASE TABLE' ORDER BY table_schema,table_name").query((rs,n)->rs.getString(1)+"."+rs.getString(2)).list();

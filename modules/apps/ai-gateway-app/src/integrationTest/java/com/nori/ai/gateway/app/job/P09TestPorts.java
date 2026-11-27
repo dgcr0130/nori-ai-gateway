@@ -29,13 +29,13 @@ public class P09TestPorts {
         return StandardSystemConfiguration.systems(environment,backend.base().toString(),token.file().toString());
     }
     @Bean Observations p09Observations(){return new Observations();}
-    @Bean static org.springframework.beans.factory.config.BeanPostProcessor p13WorkflowObservation(org.springframework.beans.factory.ObjectProvider<Observations> observations) {
+    @Bean static org.springframework.beans.factory.config.BeanPostProcessor p13WorkflowObservation(org.springframework.beans.factory.ObjectProvider<Observations> observations,org.springframework.beans.factory.ObjectProvider<P02JdbcProbe.Measurements> measurements) {
         return new org.springframework.beans.factory.config.BeanPostProcessor() {
             @Override public Object postProcessAfterInitialization(Object bean,String name) {
                 if(!(bean instanceof WorkflowExecutionAdapter adapter))return bean;
                 var actual=org.mockito.Mockito.spy(adapter);
                 // 실제 실행은 BEFORE_COMPOSER 정지점의 InterruptedException 을 선언하지만 stub 등록은 호출하지 않는다.
-                try{org.mockito.Mockito.doAnswer(invocation->{var job=invocation.getArgument(0,JobContext.class);observations.getObject().workflows.add(job);return invocation.callRealMethod();})
+                try{org.mockito.Mockito.doAnswer(invocation->{var job=invocation.getArgument(0,JobContext.class);observations.getObject().workflows.add(job);measurements.ifAvailable(P02JdbcProbe.Measurements::workflow);return invocation.callRealMethod();})
                     .when(actual).execute(org.mockito.ArgumentMatchers.any(JobContext.class));}catch(InterruptedException impossible){throw new IllegalStateException("관찰 stub 등록이 중단되었습니다",impossible);}
                 return actual;
             }

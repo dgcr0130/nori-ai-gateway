@@ -43,6 +43,11 @@ class JobTerminalDeadlineIT extends PgIntegrationSupport {
         assertThat(context.getBean(com.nori.ai.gateway.persistence.repository.MessageRepository.class).insert(scope,conversation,new com.nori.ai.gateway.persistence.repository.MessageRepository.Message("message-"+id,"user","기한 시험","[]","[]",null,null))).isTrue();
         assertThat(context.getBean(JobRepository.class).insert(scope,
             new JobRepository.NewJob(id,conversation,null,"digest","/v1/query","message-"+id,Map.of()),null)).isTrue();
+        try {
+            if(context.getBean(com.nori.ai.gateway.persistence.queue.RuntimeConfigRepository.class).snapshot().revision()==null)
+                try(var connection=context.getBean(javax.sql.DataSource.class).getConnection()){com.nori.ai.gateway.persistence.testing.RuntimeTestFixture.activate(connection,1,4);}
+        }catch(java.sql.SQLException failure){throw new IllegalStateException("runtime fixture 준비 실패",failure);}
+        context.getBean(TransactionTemplate.class).executeWithoutResult(tx->context.getBean(com.nori.ai.gateway.persistence.queue.RuntimeReservationRepository.class).reserve(scope,id));
         if(withOrigin)assertThat(context.getBean(AuditRepository.class).insert(scope,new AuditRepository.Event(scope.requestId(),conversation,id,ORIGIN_TRACE,"JOB_ACCEPTED",
             null,null,null,null,null,null,null,null,null))).isTrue();
     }

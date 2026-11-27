@@ -64,11 +64,16 @@ public abstract class StackContextSupport {
     protected String[] activeProfiles() { return new String[]{"verify"}; }
     protected WebApplicationType applicationType() { return WebApplicationType.NONE; }
     protected Map<String,Object> extraApplicationProperties() { return Map.of(); }
+    protected long runtimeJobs() { return 1; }
+    protected long runtimeQueued() { return 4; }
 
     protected void start(Class<?>... additionalSources) {
         database = new PgTestDatabase(System.getProperty("aigw.pgTestImage"), Path.of(System.getProperty("aigw.rootDir"))).start();
         database.bootstrap();
         database.migrate();
+        try(var connection=database.connection(database.user())) {
+            com.nori.ai.gateway.persistence.testing.RuntimeTestFixture.activate(connection,runtimeJobs(),runtimeQueued());
+        }catch(java.sql.SQLException failure){throw new IllegalStateException("격리 runtime fixture 준비에 실패했습니다",failure);}
         startApplication(additionalSources);
     }
 

@@ -48,6 +48,20 @@ class ArchitectureRulesTest {
         rules.put("queue.QueueJobRepository.nonterminal()",Set.of("app.job.JobTimeoutSweeper","app.job.recovery.StartupRecoveryRunner"));
         rules.put("queue.QueueJobRepository.nextQueued()",Set.of("app.job.JobDispatcher"));
         rules.put("queue.QueueJobRepository.start(java.lang.String,java.time.Instant)",Set.of("app.job.JobDispatcher"));
+        rules.put("queue.RuntimeReservationRepository.reserve(com.nori.ai.gateway.core.scope.VerifiedSystemScope,java.lang.String)",Set.of("app.job.JobAdmissionService"));
+        rules.put("queue.RuntimeReservationRepository.normalizeUnused(int)",Set.of("persistence.queue.QueueJobRepository"));
+        rules.put("queue.RuntimeReservationRepository.claim(java.lang.String,java.time.Instant)",Set.of("persistence.queue.QueueJobRepository"));
+        rules.put("queue.RuntimeReservationRepository.release(java.lang.String)",Set.of("persistence.queue.JobTerminalCommitter"));
+        // P02가 공급한 전환 저장 API는 P08 coordinator/최초 전환의 소유입니다. 현재 생산 호출자는 없어야 합니다.
+        rules.put("queue.RuntimeReservationRepository.bindLegacyWaiting(java.lang.String,com.nori.ai.gateway.persistence.queue.RuntimeReservationRepository$LegacyPolicy,int)",Set.of());
+        rules.put("queue.RuntimeConfigRepository.prepare(com.nori.ai.gateway.persistence.queue.RuntimeConfigRepository$Revision)",Set.of());
+        rules.put("queue.RuntimeConfigRepository.snapshot()",Set.of());
+        rules.put("queue.RuntimeConfigRepository.begin(java.lang.String,java.lang.String,long,java.lang.String,java.lang.String)",Set.of());
+        rules.put("queue.RuntimeConfigRepository.activateLimit(java.lang.String,long,com.nori.ai.gateway.persistence.queue.RuntimeConfigRepository$Ack)",Set.of());
+        rules.put("queue.RuntimeConfigRepository.advanceDrain(java.lang.String,long,java.lang.String,java.lang.String)",Set.of());
+        rules.put("queue.RuntimeConfigRepository.activateTarget(java.lang.String,long,com.nori.ai.gateway.persistence.queue.RuntimeConfigRepository$Ack)",Set.of());
+        rules.put("queue.RuntimeConfigRepository.acquireGuard(java.lang.String,long,long,java.lang.String,java.lang.String,java.lang.String,java.lang.String)",Set.of());
+        rules.put("queue.RuntimeConfigRepository.completeGuard(java.lang.String,long,java.lang.String,java.lang.String,com.nori.ai.gateway.persistence.queue.RuntimeConfigRepository$Ack,boolean)",Set.of());
         rules.put("queue.JobDelegationReader.forWorker(java.lang.String)",Set.of("app.job.JobWorker"));
         rules.put("queue.JobTerminalCommitter.commit(java.lang.String,com.nori.ai.gateway.core.job.TerminalSpec)",Set.of("app.job.JobWorker","app.job.JobTimeoutSweeper","app.job.JobCancellationService","app.job.recovery.StartupRecoveryRunner"));
         rules.put("queue.JobEventPublisher.publish(long)",Set.of("persistence.queue.JobTerminalCommitter"));
@@ -70,7 +84,10 @@ class ArchitectureRulesTest {
                 for(var method:type.getMethods())if(method.getOwner().equals(type)&&method.getModifiers().contains(com.tngtech.archunit.core.domain.JavaModifier.PUBLIC))declared.add(method.getFullName().substring((PREFIX+"persistence.").length()).replace(", ",","));
             }
             for(var call:type.getMethodCallsFromSelf()){
-                String owner=call.getTargetOwner().getName();if(!owner.startsWith(PREFIX+"persistence.queue.")||owner.equals(type.getName())||call.getTargetOwner().reflect().isRecord())continue;
+                String owner=call.getTargetOwner().getName();
+                if(owner.equals(PREFIX+"core.port.RuntimeReservationPort")&&call.getName().equals("reserve"))owner=PREFIX+"persistence.queue.RuntimeReservationRepository";
+                if(type.getName().startsWith(owner+"$")&&call.getTarget().resolveMember().map(m->m.getModifiers().contains(com.tngtech.archunit.core.domain.JavaModifier.PRIVATE)).orElse(false))continue;
+                if(!owner.startsWith(PREFIX+"persistence.queue.")||owner.equals(type.getName())||call.getTargetOwner().reflect().isRecord())continue;
                 String signature=owner.substring((PREFIX+"persistence.").length())+"."+call.getName()+"("+String.join(",",call.getTarget().getRawParameterTypes().stream().map(c->c.getName()).toList())+")";
                 assertThat(rules).as(signature).containsKey(signature);String caller=type.getName().substring(PREFIX.length());
                 assertThat(rules.get(signature)).as("저장 경계 %s -> %s",caller,signature).contains(caller);observed.computeIfAbsent(signature,k->new HashSet<>()).add(caller);

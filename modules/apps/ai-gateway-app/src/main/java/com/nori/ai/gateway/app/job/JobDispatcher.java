@@ -43,7 +43,7 @@ public final class JobDispatcher implements AutoCloseable {
             control.lockControl();
             if(!gate.ready()||queue.count("RUNNING")>=capacity.maxRunningJobs()||!inference.ready())return Optional.<JobScopeRecord>empty();
             var job=queue.nextQueued();
-            if(job.isPresent()&&clock.instant().isAfter(job.get().createdAt().plus(capacity.queueWaitLimit())))return Optional.<JobScopeRecord>empty();
+            if(job.isPresent()&&clock.instant().isAfter(job.get().queueDeadline(capacity.queueWaitLimit())))return Optional.<JobScopeRecord>empty();
             if(job.isPresent()&&!queue.start(job.get().jobId(),clock.instant()))return Optional.<JobScopeRecord>empty();return job;
         });
         if(selected!=null)selected.ifPresent(job->{
@@ -52,7 +52,7 @@ public final class JobDispatcher implements AutoCloseable {
             org.slf4j.MDC.put("jobId",job.jobId());org.slf4j.MDC.put("ownerSystem",job.ownerSystem().name());org.slf4j.MDC.put("conversationId",job.conversationId());
             com.nori.ai.gateway.core.logging.DiagnosticLog.event(System.getLogger(getClass().getName()),System.Logger.Level.INFO,"JOB_DISPATCHED","jobId",job.jobId(),"waitMs",java.time.Duration.between(job.createdAt(),clock.instant()).toMillis(),"running",slots.activeCount()+1);
             publisher.publishQueued(job.jobId());publisher.publishStarted(job.jobId());
-            var token=slots.claim(job.jobId());token.deadline(job.createdAt().plus(capacity.jobLifetimeLimit()),clock);workers.execute(com.nori.ai.gateway.app.observability.LogContext.capture(()->worker.run(job,token)));
+            var token=slots.claim(job.jobId());token.deadline(job.jobDeadline(capacity.jobLifetimeLimit()),clock);workers.execute(com.nori.ai.gateway.app.observability.LogContext.capture(()->worker.run(job,token)));
             }
         });
     }

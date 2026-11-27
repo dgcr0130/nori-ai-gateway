@@ -15,6 +15,8 @@ import org.springframework.transaction.support.TransactionTemplate;
     ConversationRepository.class, MessageRepository.class, JobRepository.class, JobEventRepository.class, ResultRepository.class, EvidenceRepository.class, AnswerSnapshotRepository.class, FeedbackRepository.class, ToolExecutionRepository.class, CacheRepository.class, AuditRepository.class,
     QueueMaintenanceRepository.class, RetentionMaintenanceRepository.class, RecoveryMaintenanceRepository.class, com.nori.ai.gateway.persistence.audit.AuditWriter.class})
 public class PersistenceModuleConfiguration {
+    @Bean com.nori.ai.gateway.persistence.queue.RuntimeReservationRepository runtimeReservationRepository(org.springframework.jdbc.core.simple.JdbcClient jdbc) { return new com.nori.ai.gateway.persistence.queue.RuntimeReservationRepository(jdbc); }
+    @Bean com.nori.ai.gateway.persistence.queue.RuntimeConfigRepository runtimeConfigRepository(org.springframework.jdbc.core.simple.JdbcClient jdbc,TransactionTemplate tx) { return new com.nori.ai.gateway.persistence.queue.RuntimeConfigRepository(jdbc,tx); }
     @Bean TransactionTemplate persistenceTransactions(PlatformTransactionManager manager) { return new TransactionTemplate(manager); }
     @Bean DocumentIndexRepository documentIndexRepository(org.springframework.jdbc.core.simple.JdbcClient jdbc,TransactionTemplate tx,java.time.Clock clock) { return new DocumentIndexRepository(jdbc,tx,clock); }
     @Bean com.nori.ai.gateway.persistence.knowledge.MemoryDocumentKeywordIndex memoryDocumentKeywordIndex() { return new com.nori.ai.gateway.persistence.knowledge.MemoryDocumentKeywordIndex(); }
