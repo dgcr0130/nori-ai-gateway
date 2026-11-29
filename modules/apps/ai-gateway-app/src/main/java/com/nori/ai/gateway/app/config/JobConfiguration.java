@@ -28,7 +28,6 @@ public class JobConfiguration {
     @Bean AdmissionLookupRepository admissionLookupRepository(JdbcClient jdbc){return new AdmissionLookupRepository(jdbc);}
     @Bean QueueJobRepository queueJobRepository(JdbcClient jdbc){return new QueueJobRepository(jdbc);}
     @Bean WorkerLeaseRepository workerLeaseRepository(JdbcClient jdbc){return new WorkerLeaseRepository(jdbc);}
-    @Bean JobQueueNotifications jobQueueNotifications(javax.sql.DataSource source){return new JobQueueNotifications(source);}
     @Bean RuntimeWorkflowFactory runtimeWorkflowFactory(org.springframework.context.ConfigurableApplicationContext context){return new RuntimeWorkflowFactory(context);}
     @Bean RuntimeConfigRegistry runtimeConfigRegistry(RuntimeConfigRepository repository,RuntimeWorkflowFactory factory){return new RuntimeConfigRegistry(repository,factory);}
     @Bean WorkerLeaseManager workerLeaseManager(WorkerLeaseRepository repository,JobTerminalCommitter terminal,SlotLedger slots,Clock clock,RuntimeConfigRegistry registry){return new WorkerLeaseManager(repository,terminal,slots,clock,registry);}
@@ -68,7 +67,7 @@ public class JobConfiguration {
     @Bean StartupRecoveryRunner startupRecoveryRunner(QueueJobRepository jobs,JobTerminalCommitter terminal,JobEventPublisher events,CacheInvalidationRepository caches,Clock clock,GatewaySystemsProperties systems,CapacityProfile capacity){return new StartupRecoveryRunner(jobs,terminal,events,caches,clock,systems,capacity);}
     @Bean RecoveryModeRouter recoveryModeRouter(InstanceEpochRepository epochs,DbSystemIdentifierReader identifiers,DatabaseEmptinessProbe empty,RecoveryProperties properties,Clock clock,StartupRecoveryRunner normal,Optional<RestoreRecoveryHandler> restore){return new RecoveryModeRouter(epochs,identifiers,empty,properties,clock,normal,restore);}
     @Bean ReadinessGate readinessGate(List<ReadinessPrecondition> preconditions,ApplicationEventPublisher publisher){return new ReadinessGate(preconditions,publisher);}
-    @Bean JobDispatcher jobDispatcher(TransactionTemplate tx,QueueMaintenanceRepository control,QueueJobRepository queue,JobWorker worker,InferenceReadiness inference,ReadinessGate gate,CapacityProfile capacity,Clock clock,SlotLedger slots,Optional<PausePointRegistry> pauses,JobEventPublisher publisher,WorkerLeaseManager leases,Environment environment,JobQueueNotifications notifications,javax.sql.DataSource source){
+    @Bean JobDispatcher jobDispatcher(TransactionTemplate tx,QueueMaintenanceRepository control,QueueJobRepository queue,JobWorker worker,InferenceReadiness inference,ReadinessGate gate,CapacityProfile capacity,Clock clock,SlotLedger slots,Optional<PausePointRegistry> pauses,JobEventPublisher publisher,WorkerLeaseManager leases,Environment environment,RuntimeNotificationListener notifications,javax.sql.DataSource source){
         final int poolSize;try{poolSize=source.unwrap(com.zaxxer.hikari.HikariDataSource.class).getMaximumPoolSize();}catch(java.sql.SQLException failure){throw new IllegalStateException("실제 DB 연결 예산을 확인할 수 없습니다",failure);}
         return new JobDispatcher(tx,control,queue,worker,inference,gate,capacity,clock,slots,pauses,publisher,leases,poolSize,environment.getProperty("ai.gateway.deployment.replicas",Integer.class,1),notifications);
     }

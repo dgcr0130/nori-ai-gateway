@@ -61,8 +61,10 @@ class ArchitectureRulesTest {
         rules.put("queue.WorkerLeaseRepository.assertCurrent(com.nori.ai.gateway.core.job.JobExecution,java.time.Clock)",Set.of("persistence.repository.ScopedJdbc","persistence.repository.DocumentIndexRepository"));
         rules.put("queue.WorkerLeaseRepository.renew(java.lang.String,java.util.Collection,java.time.Duration)",Set.of("app.job.WorkerLeaseManager"));
         rules.put("queue.WorkerLeaseRepository.expired(int)",Set.of("app.job.WorkerLeaseManager"));
-        rules.put("queue.JobQueueNotifications.start(java.lang.Runnable)",Set.of("app.job.JobDispatcher"));
-        rules.put("queue.JobQueueNotifications.close()",Set.of("app.job.JobDispatcher"));
+        rules.put("queue.RuntimeNotificationListener.start(int)",Set.of("app.job.JobDispatcher"));
+        rules.put("queue.RuntimeNotificationListener.connected()",Set.of());
+        rules.put("queue.RuntimeNotificationListener.committed(com.nori.ai.gateway.persistence.queue.RuntimeNotificationListener$Committed)",Set.of());
+        rules.put("queue.RuntimeNotificationListener.close()",Set.of("app.job.JobDispatcher"));
         rules.put("queue.RuntimeReservationRepository.reserve(com.nori.ai.gateway.core.scope.VerifiedSystemScope,java.lang.String)",Set.of("app.job.JobAdmissionService"));
         rules.put("queue.RuntimeReservationRepository.normalizeUnused(int)",Set.of("persistence.queue.QueueJobRepository"));
         rules.put("queue.RuntimeReservationRepository.claim(java.lang.String,java.time.Instant)",Set.of("persistence.queue.QueueJobRepository"));
@@ -71,9 +73,9 @@ class ArchitectureRulesTest {
         // P02가 공급한 전환 저장 API는 P08 coordinator/최초 전환의 소유입니다. 현재 생산 호출자는 없어야 합니다.
         rules.put("queue.RuntimeReservationRepository.bindLegacyWaiting(java.lang.String,com.nori.ai.gateway.persistence.queue.RuntimeReservationRepository$LegacyPolicy,int)",Set.of());
         rules.put("queue.RuntimeConfigRepository.prepare(com.nori.ai.gateway.persistence.queue.RuntimeConfigRepository$Revision)",Set.of());
-        rules.put("queue.RuntimeConfigRepository.snapshot()",Set.of("app.config.CoreBeansConfiguration","app.knowledge.DocumentStartupRunner"));
+        rules.put("queue.RuntimeConfigRepository.snapshot()",Set.of("app.config.CoreBeansConfiguration","app.knowledge.DocumentStartupRunner","app.web.WebConfiguration"));
         rules.put("queue.RuntimeConfigRepository.executionRevision(java.lang.String)",Set.of("app.config.RuntimeConfigRegistry"));
-        rules.put("queue.RuntimeConfigRepository.revisionDocument(java.lang.String)",Set.of("app.config.RuntimeConfigRegistry","app.knowledge.DocumentStartupRunner"));
+        rules.put("queue.RuntimeConfigRepository.revisionDocument(java.lang.String)",Set.of("app.config.RuntimeConfigRegistry","app.knowledge.DocumentStartupRunner","app.web.WebConfiguration"));
         rules.put("queue.RuntimeConfigRepository.executionReferenced(java.lang.String)",Set.of());
         rules.put("queue.RuntimeConfigRepository.executionObjectsReferenced(java.lang.String)",Set.of("app.config.RuntimeConfigRegistry"));
         rules.put("queue.RuntimeConfigRepository.prepareExecutionBundle(java.lang.String,java.lang.String,java.lang.String)",Set.of("app.config.RuntimeConfigRegistry"));

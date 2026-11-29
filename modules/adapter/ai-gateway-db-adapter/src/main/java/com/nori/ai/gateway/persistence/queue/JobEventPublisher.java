@@ -24,6 +24,7 @@ public final class JobEventPublisher {
         for (Published event : events) {
             body(System.getLogger(getClass().getName()),INFO,"JOB_EVENT_PUBLISHED",event.payload(),"jobId",event.jobId(),"eventId",event.eventId(),"type",event.type());
             publisher.publishEvent(event);
+            publisher.publishEvent(new RuntimeNotificationListener.Committed("aigw_events",event.jobId()));
             jdbc.sql("UPDATE gw.job_event SET published_at=:now WHERE id=:id AND published_at IS NULL")
                 .param("id",event.eventId()).param("now",Timestamp.from(clock.instant().truncatedTo(ChronoUnit.MICROS))).update();
         }

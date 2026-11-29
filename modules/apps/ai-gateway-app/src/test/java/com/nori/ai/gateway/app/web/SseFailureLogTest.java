@@ -8,7 +8,6 @@ import java.util.List;
 import org.junit.jupiter.api.*;
 import org.slf4j.LoggerFactory;
 import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
-import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import static org.assertj.core.api.Assertions.*;
 
 class SseFailureLogTest {
@@ -40,8 +39,9 @@ class SseFailureLogTest {
     }
 
     @Test void writerClosesWithoutErrorWhenClientHasGone() {
-        var emitter=new SseEmitter(0L){@Override public void send(SseEventBuilder event) throws IOException {throw new AsyncRequestNotUsableException("ServletResponse failed to flushBuffer: java.io.IOException: Connection reset by peer");}};
-        var writer=new GuardedSseWriter(emitter,0L);
+        var output=new jakarta.servlet.ServletOutputStream(){public boolean isReady(){return true;}public void setWriteListener(jakarta.servlet.WriteListener listener){}public void write(int value)throws IOException{throw new AsyncRequestNotUsableException("ServletResponse failed to flushBuffer: java.io.IOException: Connection reset by peer");}};
+        var writer=new GuardedSseWriter(output,1024,()->{},()->{},()->{});
+        writer.onWritePossible();
         assertThat(writer.heartbeat()).isFalse();
         assertThat(writer.closed()).isTrue();
         assertThat(captured.list).isNotEmpty().allSatisfy(event->assertThat(event.getLevel()).isEqualTo(Level.INFO));

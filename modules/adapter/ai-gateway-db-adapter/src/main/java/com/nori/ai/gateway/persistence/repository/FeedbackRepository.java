@@ -18,7 +18,11 @@ import static com.nori.ai.gateway.core.feedback.FeedbackStore.*;
 public final class FeedbackRepository extends ScopedJdbc implements FeedbackStore {
     private final DocumentIndexRepository indexes;
     private final AuditWriter audit;
-    public FeedbackRepository(JdbcClient jdbc,TransactionTemplate tx,Clock clock,DocumentIndexRepository indexes,AuditWriter audit) {super(jdbc,tx,clock);this.indexes=indexes;this.audit=audit;}
+    private final org.springframework.context.ApplicationEventPublisher publisher;
+    public FeedbackRepository(JdbcClient jdbc,TransactionTemplate tx,Clock clock,DocumentIndexRepository indexes,AuditWriter audit){this(jdbc,tx,clock,indexes,audit,null);}
+    @org.springframework.beans.factory.annotation.Autowired
+    public FeedbackRepository(JdbcClient jdbc,TransactionTemplate tx,Clock clock,DocumentIndexRepository indexes,AuditWriter audit,org.springframework.context.ApplicationEventPublisher publisher) {super(jdbc,tx,clock);this.indexes=indexes;this.audit=audit;this.publisher=publisher;}
+    private void projectionCommitted(VerifiedSystemScope scope){if(publisher!=null)org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(new org.springframework.transaction.support.TransactionSynchronization(){@Override public void afterCommit(){publisher.publishEvent(new com.nori.ai.gateway.persistence.queue.RuntimeNotificationListener.Committed("aigw_projection",scope.boundSystem().name()));}});}
     private static final String VISIBLE="""
         NOT EXISTS (SELECT 1 FROM jsonb_array_elements(s.evidence) e
           WHERE jsonb_typeof(e->'permissions') IS DISTINCT FROM 'array' OR e->'permissions'='[]'::jsonb)
@@ -75,7 +79,7 @@ public final class FeedbackRepository extends ScopedJdbc implements FeedbackStor
                 INSERT INTO kn.feedback(system_id,id,answer_id,actor_ref,rating,comment_masked,state,version,created_at,updated_at)
                 VALUES(:bound,:id,:answer,:actor,:rating,:comment,:state,1,:now,:now)
                 """).param("id",id).param("answer",snapshot.get()).param("rating",rating).param("comment",comment).param("state",state).update();
-            return find(scope,id,false);
+            projectionCommitted(scope);return find(scope,id,false);
         });
     }
     @Override public List<Feedback> list(VerifiedSystemScope scope,String state,Instant afterTime,UUID afterId,int limit) {
@@ -157,7 +161,7 @@ public final class FeedbackRepository extends ScopedJdbc implements FeedbackStor
             scoped(scope,"UPDATE kn.feedback SET state=:state,version=version+1,updated_at=:now WHERE system_id=:bound AND id=:id")
                 .param("id",id).param("state",cause.equals("REJECT")?"REJECTED":"RESOLVED").update();
             audit.write(new com.nori.ai.gateway.core.audit.AuditEvent(scope,com.nori.ai.gateway.core.audit.AuditEventType.REVIEW_RESOLVED,null,null,null,null,null,null,null,null,null,null));
-            return find(scope,id,false);
+            projectionCommitted(scope);return find(scope,id,false);
         });
     }
     private void deactivate(VerifiedSystemScope scope,UUID id) {
@@ -178,6 +182,7 @@ public final class FeedbackRepository extends ScopedJdbc implements FeedbackStor
             for(var entry:new TreeMap<>(initial).entrySet())scoped(scope,"INSERT INTO kn.glossary(system_id,term,expansion,review_id,version) VALUES(:bound,:term,:expansion,NULL,1) ON CONFLICT(system_id,term) DO NOTHING")
                 .param("term",entry.getKey()).param("expansion",entry.getValue()).update();
             scoped(scope,"UPDATE kn.projection_version SET version=version+1 WHERE system_id=:bound").update();
+            projectionCommitted(scope);
             return true;
         });
     }

@@ -43,7 +43,7 @@ class MigrationApplyIT extends PgIntegrationSupport {
             try(var connection=database.connection(database.user());var sql=connection.createStatement()) {
                 try(var rows=sql.executeQuery("SELECT count(*) FROM gw.audit_event")){assertThat(rows.next()).isTrue();assertThat(rows.getInt(1)).isZero();}
                 try(var rows=sql.executeQuery("SELECT count(*) FROM information_schema.columns WHERE table_schema='gw' AND table_name='audit_event' AND column_name IN ('service_ref','task_type','result_status') AND is_nullable='YES'")){assertThat(rows.next()).isTrue();assertThat(rows.getInt(1)).isEqualTo(3);}
-                try(var rows=sql.executeQuery("SELECT version FROM gw_flyway.flyway_schema_history WHERE success ORDER BY installed_rank DESC LIMIT 1")){assertThat(rows.next()).isTrue();assertThat(rows.getString(1)).isEqualTo("10");}
+                try(var rows=sql.executeQuery("SELECT version FROM gw_flyway.flyway_schema_history WHERE success ORDER BY installed_rank DESC LIMIT 1")){assertThat(rows.next()).isTrue();assertThat(rows.getString(1)).isEqualTo("13");}
             }
         }
     }
@@ -79,10 +79,11 @@ class MigrationApplyIT extends PgIntegrationSupport {
                 try (var rows = statement.executeQuery("SELECT version, checksum FROM gw_flyway.flyway_schema_history WHERE success AND version IS NOT NULL ORDER BY installed_rank")) {
                     var versions = new java.util.ArrayList<String>();
                     while (rows.next()) { String version = rows.getString(1); versions.add(version); if (checksums.containsKey(version)) assertThat(rows.getInt(2)).isEqualTo(checksums.get(version)); }
-                    assertThat(versions).containsExactly("1", "2", "3", "3.1", "4", "5", "7", "8", "9", "10");
+                    assertThat(versions).containsExactly("1", "2", "3", "3.1", "4", "5", "7", "8", "9", "10", "11", "12", "13");
                 }
                 try (var rows = statement.executeQuery("SELECT tableowner FROM pg_tables WHERE schemaname IN ('gw','kn','gw_flyway')")) {
-                    int count = 0; while (rows.next()) { count++; assertThat(rows.getString(1)).isEqualTo(database.user()); } assertThat(count).isEqualTo(36);
+                    // V11의 추론 테이블6개와 V12의 색인/투영 테이블6개를 포함합니다. V13은 함수만 교정합니다.
+                    int count = 0; while (rows.next()) { count++; assertThat(rows.getString(1)).isEqualTo(database.user()); } assertThat(count).isEqualTo(48);
                 }
             }
         }

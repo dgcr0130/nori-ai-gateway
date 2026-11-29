@@ -27,9 +27,13 @@ public final class FeedbackKnowledge implements ReadinessPrecondition,ReviewedGl
     private final Set<String> pending=ConcurrentHashMap.newKeySet();
     private ScheduledExecutorService retry;
     private final Map<String,Map<String,String>> pendingContexts=new ConcurrentHashMap<>();
+    private final Set<String> projectionHints=ConcurrentHashMap.newKeySet();
+    private final ScheduledExecutorService hintWorker=Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform().daemon().name("feedback-hints").factory());
     public FeedbackKnowledge(FeedbackRepository feedback,DocumentIndexRepository indexes,DocumentKeywordIndex keywords,GatewaySystemsProperties systems,ScopeAssembler scopes,SecurityCredentialFiles credentials,ObjectProvider<ReadinessGate> readiness) {
         this.feedback=feedback;this.indexes=indexes;this.keywords=keywords;this.systems=systems;this.scopes=scopes;this.credentials=credentials;this.readiness=readiness;
+        hintWorker.scheduleWithFixedDelay(()->{for(String system:List.copyOf(projectionHints)){projectionHints.remove(system);try{ensureReady(scope(system));}catch(RuntimeException failure){com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(getClass().getName()),"FEEDBACK_HINT_FAILED",failure);}}},1,1,TimeUnit.SECONDS);
     }
+    @org.springframework.context.event.EventListener public void notified(com.nori.ai.gateway.persistence.queue.RuntimeNotificationListener.Hint hint){if(Set.of("*","aigw_projection").contains(hint.channel())){if(hint.key().isEmpty())projectionHints.addAll(systems.systems().keySet());else if(systems.systems().containsKey(hint.key()))projectionHints.add(hint.key());}}
     @Override public int order(){return 1;}
     @Override public void run(){for(String system:new TreeSet<>(systems.systems().keySet())){var scope=scope(system);feedback.initializeGlossary(scope,systems.systems().get(system).glossary());if(!rebuild(system))throw new FeedbackFailure(503,"KNOWLEDGE_UNAVAILABLE");event(System.getLogger(getClass().getName()),INFO,"FEEDBACK_GLOSSARY_INITIALIZED","system",system,"entries",projections.get(system).glossary().size());}}
     @Override public Map<String,String> current(VerifiedSystemScope scope,Map<String,String> initial) {
@@ -94,5 +98,5 @@ public final class FeedbackKnowledge implements ReadinessPrecondition,ReviewedGl
         projections.compute(system,(key,current)->current!=null&&current.version()>before?current:new Projection(before,values,state.map(DocumentCorpus.Bundle::id).orElse(null)));return true;
     }
     private VerifiedSystemScope scope(String system){return scopes.forDocumentStartup(OwnerSystem.valueOf(system),credentials);}
-    @Override public void close(){ScheduledExecutorService executor;synchronized(this){executor=retry;retry=null;}if(executor!=null){executor.shutdownNow();try{if(!executor.awaitTermination(5,TimeUnit.SECONDS))throw new IllegalStateException("검토 재구성이 종료되지 않았습니다");}catch(InterruptedException interrupted){com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(FeedbackKnowledge.class.getName()),"FEEDBACK_KNOWLEDGE_FAILED",interrupted);Thread.currentThread().interrupt();throw new IllegalStateException("검토 재구성 종료가 중단되었습니다");}}}
+    @Override public void close(){hintWorker.shutdownNow();ScheduledExecutorService executor;synchronized(this){executor=retry;retry=null;}if(executor!=null)executor.shutdownNow();try{if(!hintWorker.awaitTermination(5,TimeUnit.SECONDS)||executor!=null&&!executor.awaitTermination(5,TimeUnit.SECONDS))throw new IllegalStateException("검토 재구성이 종료되지 않았습니다");}catch(InterruptedException interrupted){Thread.currentThread().interrupt();throw new IllegalStateException("검토 재구성 종료가 중단되었습니다",interrupted);}}
 }

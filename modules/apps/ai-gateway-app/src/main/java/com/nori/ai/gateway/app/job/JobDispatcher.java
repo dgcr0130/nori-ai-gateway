@@ -29,20 +29,21 @@ public final class JobDispatcher implements AutoCloseable {
     private final WorkerLeaseManager leases;
     private final int batch;
     private final long pollMillis;
-    private final JobQueueNotifications notifications;
-    private final boolean listenEnabled;
+    private final RuntimeNotificationListener notifications;
+    private final int poolSize;
     private final java.util.concurrent.atomic.AtomicBoolean wakePending=new java.util.concurrent.atomic.AtomicBoolean();
     private final java.util.concurrent.atomic.AtomicBoolean notifyPending=new java.util.concurrent.atomic.AtomicBoolean();
     private volatile boolean started;
     private volatile Throwable failure;
     public JobDispatcher(TransactionTemplate transactions,QueueMaintenanceRepository control,QueueJobRepository queue,JobWorker worker,
-            InferenceReadiness inference,ReadinessGate gate,CapacityProfile capacity,Clock clock,SlotLedger slots,Optional<PausePointRegistry> pauses,JobEventPublisher publisher,WorkerLeaseManager leases,int poolSize,int replicas,JobQueueNotifications notifications){
+            InferenceReadiness inference,ReadinessGate gate,CapacityProfile capacity,Clock clock,SlotLedger slots,Optional<PausePointRegistry> pauses,JobEventPublisher publisher,WorkerLeaseManager leases,int poolSize,int replicas,RuntimeNotificationListener notifications){
         this.transactions=transactions;this.control=control;this.queue=queue;this.worker=worker;this.inference=inference;this.gate=gate;
         this.capacity=capacity;this.clock=clock;this.slots=slots;this.pauses=pauses;this.publisher=publisher;
-        this.leases=leases;this.notifications=notifications;if(poolSize<1)throw new IllegalArgumentException("DB 연결 예산이 잘못되었습니다");this.listenEnabled=poolSize>1;this.batch=Math.max(1,Math.min(256,Math.multiplyExact(Math.max(1,poolSize-1),16)));
+        this.leases=leases;this.notifications=notifications;if(poolSize<1)throw new IllegalArgumentException("DB 연결 예산이 잘못되었습니다");this.poolSize=poolSize;this.batch=Math.max(1,Math.min(256,Math.multiplyExact(Math.max(1,poolSize-1),16)));
         this.pollMillis=Math.max(100,Math.min(1000,1000L*replicas/Math.max(1,capacity.maxRunningJobs())));
     }
-    @EventListener public void start(ReadinessGate.RecoveryCompleted event){if(!started){started=true;if(listenEnabled)notifications.start(this::wakeHint);scheduler.scheduleWithFixedDelay(this::dispatchSafely,ThreadLocalRandom.current().nextLong(pollMillis),pollMillis,TimeUnit.MILLISECONDS);}}
+    @EventListener public void start(ReadinessGate.RecoveryCompleted event){if(!started){started=true;notifications.start(poolSize);scheduler.scheduleWithFixedDelay(this::dispatchSafely,ThreadLocalRandom.current().nextLong(pollMillis),pollMillis,TimeUnit.MILLISECONDS);}}
+    @EventListener public void notified(RuntimeNotificationListener.Hint hint){if(Set.of("*","aigw_jobs","aigw_cancel","aigw_runtime").contains(hint.channel()))wakeHint();}
     public void wakeHint(){if(started&&wakePending.compareAndSet(false,true))scheduler.execute(()->{wakePending.set(false);dispatchSafely();});}
     // afterCommit의 원래 연결이 정리되기 전에 추가 연결을 기다리지 않습니다. 기존 scheduler가 hint를 합쳐 전송합니다.
     @EventListener public void wake(JobAdmissionService.AdmissionCommitted event){notifyPending.set(true);wakeHint();}

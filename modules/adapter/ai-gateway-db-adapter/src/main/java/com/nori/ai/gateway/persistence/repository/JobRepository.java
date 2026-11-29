@@ -10,7 +10,10 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 public final class JobRepository extends ScopedJdbc implements com.nori.ai.gateway.core.port.JobRequestInputReader {
     private final tools.jackson.databind.json.JsonMapper json=com.nori.ai.gateway.core.registry.SchemaContracts.JSON;
-    public JobRepository(JdbcClient jdbc, TransactionTemplate transactions, Clock clock) { super(jdbc, transactions, clock); }
+    private final org.springframework.context.ApplicationEventPublisher publisher;
+    public JobRepository(JdbcClient jdbc,TransactionTemplate transactions,Clock clock){this(jdbc,transactions,clock,null);}
+    @org.springframework.beans.factory.annotation.Autowired
+    public JobRepository(JdbcClient jdbc, TransactionTemplate transactions, Clock clock,org.springframework.context.ApplicationEventPublisher publisher) { super(jdbc, transactions, clock);this.publisher=publisher; }
 
     // 일시 위임 증표는 INSERT 입력만 받으며 조회 DTO에 포함하지 않습니다.
     public record NewJob(String id, String conversationId, String idempotencyKey, String requestDigest, String expectedPath,
@@ -62,10 +65,12 @@ public final class JobRepository extends ScopedJdbc implements com.nori.ai.gatew
                 rs.getString(12), rs.getString(13), rs.getString(14), rs.getString(15), rs.getString(16))).optional());
     }
     public boolean requestCancel(VerifiedSystemScope scope, String jobId, String reason) {
-        return transaction(() -> scoped(scope, """
+        return transaction(() -> {boolean changed=scoped(scope, """
             UPDATE gw.job SET cancel_requested_at = :now, cancel_reason = :reason WHERE id = :job
             AND owner_system = :bound AND actor_ref = :actor AND status IN ('QUEUED','RUNNING') AND EXISTS (
-            """ + JOB + ")").param("job", jobId).param("reason", reason).update() == 1);
+            """ + JOB + ")").param("job", jobId).param("reason", reason).update() == 1;
+            if(changed&&publisher!=null)org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(new org.springframework.transaction.support.TransactionSynchronization(){@Override public void afterCommit(){publisher.publishEvent(new com.nori.ai.gateway.persistence.queue.RuntimeNotificationListener.Committed("aigw_cancel",jobId));}});
+            return changed;});
     }
     private static Instant instant(Timestamp value) { return value == null ? null : value.toInstant(); }
 

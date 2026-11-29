@@ -19,6 +19,7 @@ public final class WorkerLeaseManager implements AutoCloseable {
     private final com.nori.ai.gateway.app.config.RuntimeConfigRegistry configs;
     private final ScheduledExecutorService scheduler=Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform().name("job-lease-",0).factory());
     private volatile boolean started;
+    private final java.util.concurrent.atomic.AtomicBoolean cancelHintPending=new java.util.concurrent.atomic.AtomicBoolean();
     private final ConcurrentMap<String,JobExecution> bindings=new ConcurrentHashMap<>();
     public WorkerLeaseManager(WorkerLeaseRepository repository,JobTerminalCommitter terminal,SlotLedger slots,java.time.Clock clock,com.nori.ai.gateway.app.config.RuntimeConfigRegistry configs){this.repository=repository;this.terminal=terminal;this.slots=slots;this.clock=clock;this.configs=configs;}
     public String instanceId(){return instanceId;}
@@ -40,6 +41,11 @@ public final class WorkerLeaseManager implements AutoCloseable {
         }}catch(RuntimeException failure){for(var execution:executions)slots.signalIfActive(execution.jobId(),CancellationToken.Reason.OWNER_LOST);throw failure;}
     }
     @EventListener public void finished(JobEventPublisher.TerminalCommitted event){bindings.remove(event.jobId());}
+    @EventListener public void notified(RuntimeNotificationListener.Hint hint){
+        if(!started||!Set.of("*","aigw_cancel").contains(hint.channel())||!hint.key().isEmpty()&&!bindings.containsKey(hint.key())||!cancelHintPending.compareAndSet(false,true))return;
+        try{scheduler.execute(()->{try{renewNow();}catch(RuntimeException failure){com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(getClass().getName()),"JOB_CANCEL_HINT_FAILED",failure);}finally{cancelHintPending.set(false);}});}
+        catch(RejectedExecutionException closing){cancelHintPending.set(false);if(started)throw closing;}
+    }
     public int recoverExpired(){int count=0;for(String id:repository.expired(256))if(terminal.commit(id,TerminalSpec.forCause(TerminalSpec.Cause.WORKER_INTERRUPTED)))count++;return count;}
     @Override public void close(){started=false;scheduler.shutdownNow();for(String id:slots.jobIds())slots.signalIfActive(id,CancellationToken.Reason.OWNER_LOST);}
 }

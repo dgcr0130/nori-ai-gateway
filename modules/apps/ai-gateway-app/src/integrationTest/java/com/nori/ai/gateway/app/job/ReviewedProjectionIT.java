@@ -24,6 +24,7 @@ import java.util.concurrent.atomic.*;
 import static org.assertj.core.api.Assertions.*;
 
 class ReviewedProjectionIT extends P09QueueSupport {
+    @Override protected Class<?>[] extraSources(){return new Class<?>[]{HarnessObservationsEndpoint.class,com.nori.ai.gateway.app.web.P06JdbcProbe.class};}
     @Override protected long runtimeJobs(){return 5;}
     @Override protected long runtimeQueued(){return 20;}
     @Override protected Map<String,Object> extraApplicationProperties(){var values=new HashMap<String,Object>(super.extraApplicationProperties());values.put("ai.gateway.search.cpuParallelism",2);return values;}
@@ -129,6 +130,29 @@ class ReviewedProjectionIT extends P09QueueSupport {
                 var admission=executor.submit(()->accept("actor","followup","후속 질문",first.conversationId(),dlg()));await(()->jdbc().sql("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'").query(Integer.class).single()>=2);release.countDown();assertThat(blocker.get(10,TimeUnit.SECONDS)).isTrue();assertThat(feedback.get(10,TimeUnit.SECONDS).state()).isEqualTo("OPEN");
                 try{assertThat(admission.get(10,TimeUnit.SECONDS).conversationId()).isEqualTo(first.conversationId());}catch(ExecutionException transientProjection){assertThat(transientProjection.getCause()).isInstanceOfSatisfying(JobAdmissionService.Rejected.class,failure->assertThat(failure.status()).isEqualTo(503));assertThat(accept("actor","followup","후속 질문",first.conversationId(),dlg()).conversationId()).isEqualTo(first.conversationId());}
             }finally{release.countDown();}
+        }
+    }
+    @Test void notificationFailureCannotRollbackReviewOrProjectionAndAnotherReplicaCatchesUp()throws Exception{
+        pauses().hold(PausePointRegistry.Point.DISPATCH_HOLD,"*");UUID id=seedReview();var feedback=context.getBean(FeedbackRepository.class);
+        String corrected=java.nio.file.Files.readString(java.nio.file.Path.of(System.getProperty("aigw.rootDir"),"flyway/sql/V13__optional_projection_notification.sql"));
+        var measurements=context.getBean(com.nori.ai.gateway.app.web.P06JdbcProbe.Measurements.class);
+        try(var index=new MemoryDocumentKeywordIndex();var b=replica(index)){
+            b.run();long before=feedback.projectionVersion(reviewer());
+            jdbc().sql("CREATE FUNCTION kn.p06_notification_failure(text) RETURNS void LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION '격리 notification 함수 실패'; END $$").update();
+            try{
+                jdbc().sql("CREATE OR REPLACE FUNCTION kn.advance_projection() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO kn.projection_version(system_id,version) VALUES(NEW.system_id,1) ON CONFLICT(system_id) DO UPDATE SET version=kn.projection_version.version+1; PERFORM kn.p06_notification_failure(NEW.system_id); RETURN NEW; END $$").update();
+                assertThatThrownBy(()->review(id,"T3","확정 풀이")).isInstanceOf(org.springframework.dao.DataAccessException.class);
+                assertThat(feedback.projectionVersion(reviewer())).isEqualTo(before);assertThat(jdbc().sql("SELECT count(*) FROM kn.review WHERE feedback_id=:id").param("id",id).query(Integer.class).single()).isZero();
+                assertThat(jdbc().sql("SELECT state FROM kn.feedback WHERE id=:id").param("id",id).query(String.class).single()).isEqualTo("OPEN");
+            }finally{jdbc().sql(corrected).update();jdbc().sql("DROP FUNCTION kn.p06_notification_failure(text)").update();}
+            measurements.failNotifications=true;
+            try{
+                review(id,"T3","확정 풀이");await(()->measurements.notificationFailures.get()>0);
+                assertThat(jdbc().sql("SELECT state FROM kn.feedback WHERE id=:id").param("id",id).query(String.class).single()).isEqualTo("RESOLVED");assertThat(feedback.projectionVersion(reviewer())).isGreaterThan(before);
+                assertThat(b.current(reviewer(),Map.of())).containsEntry("T3","확정 풀이");
+                assertThat(jdbc().sql("SELECT count(*) FROM kn.review WHERE feedback_id=:id").param("id",id).query(Integer.class).single()).isOne();
+                System.out.println("P06_PROJECTION oldTopologyRollback=1 correctedCommittedReview=1 optionalHintFailures="+measurements.notificationFailures.get()+" catchup=LATEST");
+            }finally{measurements.failNotifications=false;}
         }
     }
 }
