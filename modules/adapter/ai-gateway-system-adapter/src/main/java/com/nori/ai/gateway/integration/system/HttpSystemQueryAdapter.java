@@ -42,17 +42,20 @@ public final class HttpSystemQueryAdapter implements SystemQueryPort {
         403,ResultStatus.DENIED,404,ResultStatus.FAILED,409,ResultStatus.DENIED,429,ResultStatus.SOURCE_UNAVAILABLE,
         503,ResultStatus.SOURCE_UNAVAILABLE,504,ResultStatus.TIMEOUT);
     private final SystemQuerySettings settings;
+    private final com.nori.ai.gateway.core.port.ToolCallGate gate;
     private final Clock clock;
     private final ContentSanitizer sanitizer;
     private final java.util.function.Supplier<HttpClient> clients;
 
     @org.springframework.beans.factory.annotation.Autowired
-    public HttpSystemQueryAdapter(SystemQuerySettings settings, Clock clock, ContentSanitizer sanitizer) {
-        this(settings,clock,sanitizer,()->HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).followRedirects(HttpClient.Redirect.NEVER).version(HttpClient.Version.HTTP_1_1).build());
+    public HttpSystemQueryAdapter(SystemQuerySettings settings, Clock clock, ContentSanitizer sanitizer,com.nori.ai.gateway.core.port.ToolCallGate gate) {
+        this(settings,clock,sanitizer,gate,()->HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).followRedirects(HttpClient.Redirect.NEVER).version(HttpClient.Version.HTTP_1_1).build());
     }
-    HttpSystemQueryAdapter(SystemQuerySettings settings,Clock clock,ContentSanitizer sanitizer,java.util.function.Supplier<HttpClient> clients) {
+    public HttpSystemQueryAdapter(SystemQuerySettings settings,Clock clock,ContentSanitizer sanitizer){this(settings,clock,sanitizer,com.nori.ai.gateway.core.port.ToolCallGate.UNAVAILABLE);}
+    HttpSystemQueryAdapter(SystemQuerySettings settings,Clock clock,ContentSanitizer sanitizer,java.util.function.Supplier<HttpClient> clients){this(settings,clock,sanitizer,com.nori.ai.gateway.core.port.ToolCallGate.UNAVAILABLE,clients);}
+    HttpSystemQueryAdapter(SystemQuerySettings settings,Clock clock,ContentSanitizer sanitizer,com.nori.ai.gateway.core.port.ToolCallGate gate,java.util.function.Supplier<HttpClient> clients) {
         this.settings = Objects.requireNonNull(settings); this.clock = Objects.requireNonNull(clock); this.sanitizer = Objects.requireNonNull(sanitizer);
-        this.clients=Objects.requireNonNull(clients);
+        this.clients=Objects.requireNonNull(clients);this.gate=Objects.requireNonNull(gate);
     }
 
     @Override public Response query(Request request) {
@@ -82,8 +85,9 @@ public final class HttpSystemQueryAdapter implements SystemQueryPort {
             if (request.targets().size() > 16 || request.targets().stream().anyMatch(value -> !text(value.type(),256) || !text(value.ref(),256)))
                 return failure(ResultStatus.FAILED,"PLAN_INVALID");
         } catch (RuntimeException invalid) {com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(HttpSystemQueryAdapter.class.getName()),"HTTP_SYSTEM_QUERY_ADAPTER_FAILED",invalid,"jobId",request.scope().requestId()); return failure(ResultStatus.FAILED,"PLAN_INVALID"); }
-        Instant deadline = now.plus(remaining);
-        var body = SchemaContracts.JSON.createObjectNode().put("version","1").put("systemId",request.scope().boundSystem().name())
+        // PostgreSQL timestamptz는 µs 정밀도이므로 반올림으로 원래 허용 기한이 늘지 않게 내립니다.
+        Instant deadline = now.plus(remaining).truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+        var body = SchemaContracts.JSON.createObjectNode().put("version","2").put("systemId",request.scope().boundSystem().name())
             .put("jobId",request.scope().requestId()).put("toolId",request.tool().toolId()).put("subject",request.scope().sub())
             .put("delegationId",request.delegationId()).put("permissionDigest",request.scope().pdg()).put("deadline",deadline.toString());
         body.set("arguments",arguments); body.set("targets",SchemaContracts.JSON.valueToTree(request.targets()));
@@ -97,15 +101,18 @@ public final class HttpSystemQueryAdapter implements SystemQueryPort {
         } catch (java.io.IOException unavailable) {com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(HttpSystemQueryAdapter.class.getName()),"HTTP_SYSTEM_QUERY_ADAPTER_FAILED",unavailable,"jobId",request.scope().requestId()); return failure(ResultStatus.SOURCE_UNAVAILABLE,"SOURCE_UNAVAILABLE"); }
         Duration left = Duration.between(clock.instant(),deadline);
         if (left.isNegative() || left.isZero() || request.cancellation().reason().isPresent()) return failure(ResultStatus.TIMEOUT,"TIMEOUT");
+        final com.nori.ai.gateway.core.port.ToolCallGate.Ticket ticket;
+        try{ticket=gate.register(request.scope(),deadline,hash(bytes),request.delegationId(),hash(token.getBytes(StandardCharsets.UTF_8)),()->request.cancellation().reason().isPresent());}
+        catch(RuntimeException unavailable){return failure(request.cancellation().reason().isPresent()?ResultStatus.TIMEOUT:ResultStatus.SOURCE_UNAVAILABLE,request.cancellation().reason().isPresent()?"TIMEOUT":"SOURCE_UNAVAILABLE");}
         var client=clients.get();
         try {
             var httpRequest = HttpRequest.newBuilder(endpoint.backendUrl().resolve("/internal/ai/v1/query")).timeout(left)
                 .header("Content-Type","application/json").header("Authorization","Bearer " + token)
                 .header("X-Request-Id",request.scope().requestId()).header("X-Actor-Subject",request.scope().sub())
-                .header("X-Delegation-Id",request.delegationId()).POST(HttpRequest.BodyPublishers.ofByteArray(bytes)).build();
+                .header("X-Delegation-Id",request.delegationId()).header("X-AI-Call-Id",ticket.id().toString()).header("X-AI-Call-Ticket",ticket.secret()).POST(HttpRequest.BodyPublishers.ofByteArray(bytes)).build();
             long logStarted=System.nanoTime();
             var loggedBody=body.deepCopy();loggedBody.put("delegationId","[MASKED]");
-            var loggedHeaders=new LinkedHashMap<>(httpRequest.headers().map());loggedHeaders.replaceAll((name,values)->name.equalsIgnoreCase("X-Delegation-Id")?List.of("[MASKED]"):values);
+            var loggedHeaders=new LinkedHashMap<>(httpRequest.headers().map());loggedHeaders.replaceAll((name,values)->(name.equalsIgnoreCase("X-Delegation-Id")||name.equalsIgnoreCase("X-AI-Call-Ticket"))?List.of("[MASKED]"):values);
             body(System.getLogger(getClass().getName()),INFO,"SYSTEM_REQUEST",SchemaContracts.JSON.writeValueAsString(loggedBody),"jobId",request.scope().requestId(),"system",request.scope().boundSystem(),"method",httpRequest.method(),"url",httpRequest.uri(),"headers",headers(loggedHeaders));
             Duration sendRemaining=request.cancellation().remaining(Duration.between(clock.instant(),deadline));
             if(sendRemaining.isZero()||sendRemaining.isNegative())return failure(ResultStatus.TIMEOUT,"TIMEOUT");
@@ -147,12 +154,14 @@ public final class HttpSystemQueryAdapter implements SystemQueryPort {
                 finally {request.cancellation().completed(inFlight);if(interrupted)Thread.currentThread().interrupt();}
             }
         } catch (RuntimeException invalid) {com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(HttpSystemQueryAdapter.class.getName()),"HTTP_SYSTEM_QUERY_ADAPTER_FAILED",invalid,"jobId",request.scope().requestId()); return failure(ResultStatus.SOURCE_UNAVAILABLE,"SOURCE_UNAVAILABLE"); }
-        finally {client.shutdownNow();}
+        finally {client.shutdownNow();try{gate.close(ticket);}catch(RuntimeException closeFailed){com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(getClass().getName()),"SYSTEM_CALL_CONTROL_CLOSE_FAILED",closeFailed,"jobId",request.scope().requestId());}}
     }
+
+    private static String hash(byte[] value){try{return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(value));}catch(java.security.NoSuchAlgorithmException impossible){throw new IllegalStateException(impossible);}}
 
     private Response decode(Request request, int http, JsonNode node) {
         keys(node,ENVELOPE);
-        equal(node,"version","1"); equal(node,"systemId",request.scope().boundSystem().name());
+        equal(node,"version","2"); equal(node,"systemId",request.scope().boundSystem().name());
         equal(node,"jobId",request.scope().requestId()); equal(node,"toolId",request.tool().toolId());
         if (!node.get("status").isString()) throw invalid();
         ResultStatus status = ResultStatus.valueOf(node.get("status").asString());

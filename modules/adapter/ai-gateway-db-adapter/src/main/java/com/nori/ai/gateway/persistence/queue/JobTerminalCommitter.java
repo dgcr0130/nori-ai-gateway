@@ -106,6 +106,8 @@ public final class JobTerminalCommitter {
                 """).param("status",spec.jobStatus().name()).param("now",Timestamp.from(now)).param("error",spec.errorCode()==null?null:spec.errorCode().name())
                 .param("result",spec.resultStatus()==null?null:jobId).param("id",jobId).update();
             if (updated==0) return false;
+            // 제어 메타만 닫으며 실제 TC handler 정원은 TC의 finally가 소유합니다.
+            jdbc.sql("DELETE FROM gw.system_query_call WHERE job_id=:id").param("id",jobId).update();
             new RuntimeReservationRepository(jdbc).release(jobId);
             // Job 종결은 늦은 sender/원격 연산의 종료 근거가 아닙니다. 추론 점유와 최소 참조를 보존합니다.
             jdbc.sql("UPDATE gw.inference_call SET state='HELD_UNKNOWN',updated_at=clock_timestamp() WHERE job_id=:id AND held_count=1 AND state IN ('RESERVED','ARMED')").param("id",jobId).update();

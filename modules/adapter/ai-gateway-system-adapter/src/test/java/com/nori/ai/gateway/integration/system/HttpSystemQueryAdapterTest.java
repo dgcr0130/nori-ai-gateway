@@ -45,7 +45,7 @@ class HttpSystemQueryAdapterTest {
     HttpSystemQueryAdapter adapter() throws Exception {
         Path token=temp.resolve("token"); Files.writeString(token,"local-gateway-token");
         URI base = new URI("http://localhost:"+server.getAddress().getPort());
-        return new HttpSystemQueryAdapter(new SystemQuerySettings(Map.of(OwnerSystem.valueOf("NEW"),new SystemQuerySettings.Endpoint(base,token))),CLOCK,new ContentSanitizer());
+        return new HttpSystemQueryAdapter(new SystemQuerySettings(Map.of(OwnerSystem.valueOf("NEW"),new SystemQuerySettings.Endpoint(base,token))),CLOCK,new ContentSanitizer(),new com.nori.ai.gateway.integration.fixtures.TransportOnlyToolCallGate());
     }
     SystemQueryPort.Request request(String arguments,String schema,long timeout,CancellationToken token) {
         var scope=new VerifiedSystemScope(OwnerSystem.valueOf("NEW"),"service",new ActorRef("actor"),"actor",Set.of("READ_DATA"),"a".repeat(64),NOW.minusSeconds(30),NOW.plusSeconds(30),"job");
@@ -54,7 +54,7 @@ class HttpSystemQueryAdapterTest {
     }
     SystemQueryPort.Request request() { return request("{}","{\"type\":\"object\",\"additionalProperties\":false}",10000,new CancellationToken()); }
     static String envelope(String status,String code,String data) {
-        return "{\"version\":\"1\",\"systemId\":\"NEW\",\"jobId\":\"job\",\"toolId\":\"data.read\",\"status\":\""+status+"\",\"observedAt\":\"2026-11-18T00:00:00Z\",\"data\":"+data+",\"missingFields\":[],\"warnings\":[],\"retentionMeta\":{\"missingRanges\":[],\"unverifiedRanges\":[]},\"errorCode\":"+(code==null?"null":"\""+code+"\"")+"}";
+        return "{\"version\":\"2\",\"systemId\":\"NEW\",\"jobId\":\"job\",\"toolId\":\"data.read\",\"status\":\""+status+"\",\"observedAt\":\"2026-11-18T00:00:00Z\",\"data\":"+data+",\"missingFields\":[],\"warnings\":[],\"retentionMeta\":{\"missingRanges\":[],\"unverifiedRanges\":[]},\"errorCode\":"+(code==null?"null":"\""+code+"\"")+"}";
     }
     @Test void sendsVerifiedIdentityDelegationAndUtcOnceForANewSystem() throws Exception {
         var request=request("{\"from\":\"2026-11-18T09:00:00\",\"to\":\"2026-11-18T10:00:00\"}","{\"type\":\"object\",\"properties\":{\"from\":{\"type\":\"string\"},\"to\":{\"type\":\"string\"}},\"additionalProperties\":false}",10000,new CancellationToken());
@@ -65,6 +65,24 @@ class HttpSystemQueryAdapterTest {
         assertThat(body.path("delegationId").asString()).isEqualTo(headers.get().getFirst("X-Delegation-Id"));
         assertThat(headers.get().getFirst("X-Request-Id")).isEqualTo("job"); assertThat(headers.get().getFirst("Authorization")).isEqualTo("Bearer local-gateway-token");
         assertThat(body.path("permissionDigest").asString()).isEqualTo("a".repeat(64)); assertThat(calls).hasValue(1);
+    }
+    @Test void wireDeadlineFloorsDatabasePrecisionWithoutExtendingOriginalNanosecondBudget()throws Exception{
+        Path token=temp.resolve("precision-token");Files.writeString(token,"local-gateway-token");
+        Clock precise=Clock.fixed(NOW.plusNanos(999),ZoneOffset.UTC);
+        var adapter=new HttpSystemQueryAdapter(new SystemQuerySettings(Map.of(OwnerSystem.valueOf("NEW"),new SystemQuerySettings.Endpoint(URI.create("http://localhost:"+server.getAddress().getPort()),token))),precise,new ContentSanitizer(),new com.nori.ai.gateway.integration.fixtures.TransportOnlyToolCallGate());
+        var cancellation=new CancellationToken();Instant original=NOW.plusSeconds(10).plusNanos(500);cancellation.deadline(original,precise);
+        assertThat(adapter.query(request("{}","{\"type\":\"object\"}",10000,cancellation)).status()).isEqualTo(ResultStatus.SUCCESS);
+        Instant sent=Instant.parse(SchemaContracts.parse(received.get()).path("deadline").asString());
+        assertThat(sent).isEqualTo(NOW.plusSeconds(10)).isBefore(original);
+        Clock exact=Clock.fixed(NOW.plusNanos(1000),ZoneOffset.UTC);
+        var exactAdapter=new HttpSystemQueryAdapter(new SystemQuerySettings(Map.of(OwnerSystem.valueOf("NEW"),new SystemQuerySettings.Endpoint(URI.create("http://localhost:"+server.getAddress().getPort()),token))),exact,new ContentSanitizer(),new com.nori.ai.gateway.integration.fixtures.TransportOnlyToolCallGate());
+        assertThat(exactAdapter.query(request()).status()).isEqualTo(ResultStatus.SUCCESS);
+        assertThat(Instant.parse(SchemaContracts.parse(received.get()).path("deadline").asString())).isEqualTo(NOW.plusSeconds(10).plusNanos(1000));
+        int before=calls.get();Clock tiny=Clock.fixed(NOW.plusNanos(200),ZoneOffset.UTC);var expiredByFloor=new CancellationToken();expiredByFloor.deadline(NOW.plusNanos(900),tiny);
+        var tinyAdapter=new HttpSystemQueryAdapter(new SystemQuerySettings(Map.of(OwnerSystem.valueOf("NEW"),new SystemQuerySettings.Endpoint(URI.create("http://localhost:"+server.getAddress().getPort()),token))),tiny,new ContentSanitizer(),new com.nori.ai.gateway.integration.fixtures.TransportOnlyToolCallGate());
+        assertThat(tinyAdapter.query(request("{}","{\"type\":\"object\"}",10000,expiredByFloor)).status()).isEqualTo(ResultStatus.TIMEOUT);
+        assertThat(calls.get()).isEqualTo(before);
+
     }
     @Test void rejectsSchemaTimeAndExpiredDeadlineBeforeSending() throws Exception {
         var adapter=adapter(); assertThat(adapter.query(request("{\"extra\":1}","{\"type\":\"object\",\"additionalProperties\":false}",10000,new CancellationToken())).errorCode()).isEqualTo("PLAN_INVALID");
@@ -116,7 +134,7 @@ class HttpSystemQueryAdapterTest {
     }
     @Test void rejectsDuplicateTrailingMalformedUtf8AndEveryEnvelopeInvariant() throws Exception {
         var adapter=adapter();String valid=envelope("EMPTY",null,"{\"items\":[]}");
-        var invalid=new ArrayList<String>(List.of(valid+" {}",valid.replace("\"version\":\"1\"","\"version\":\"1\",\"version\":\"1\""),
+        var invalid=new ArrayList<String>(List.of(valid+" {}",valid.replace("\"version\":\"2\"","\"version\":\"2\",\"version\":\"2\""),
             valid.replace("\"observedAt\":\"2026-11-18T00:00:00Z\"","\"observedAt\":\"2026-11-18T09:00:00+09:00\""),
             valid.replace("\"warnings\":[]","\"warnings\":[\"UNKNOWN\"]"),valid.replace("\"warnings\":[]","\"warnings\":[\"RETENTION_UNVERIFIED\",\"RETENTION_UNVERIFIED\"]"),
             valid.replace("\"items\":[]","\"items\":[{\"ref\":\"row\",\"text\":\"text\",\"values\":{}}]"),
@@ -161,7 +179,7 @@ class HttpSystemQueryAdapterTest {
             var accepted=new java.util.concurrent.CountDownLatch(1);var release=new java.util.concurrent.CountDownLatch(1);
             var peer=workers.submit(()->{try(var socket=listener.accept()){accepted.countDown();release.await();}catch(Exception failure){throw new RuntimeException(failure);}});
             Path token=temp.resolve("tls-token");Files.writeString(token,"local-gateway-token");
-            var adapter=new HttpSystemQueryAdapter(new SystemQuerySettings(Map.of(OwnerSystem.valueOf("NEW"),new SystemQuerySettings.Endpoint(URI.create("https://localhost:"+listener.getLocalPort()),token))),CLOCK,new ContentSanitizer());
+            var adapter=new HttpSystemQueryAdapter(new SystemQuerySettings(Map.of(OwnerSystem.valueOf("NEW"),new SystemQuerySettings.Endpoint(URI.create("https://localhost:"+listener.getLocalPort()),token))),CLOCK,new ContentSanitizer(),new com.nori.ai.gateway.integration.fixtures.TransportOnlyToolCallGate());
             long start=System.nanoTime();
             try {
                 var result=adapter.query(request());long millis=java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-start);
@@ -176,7 +194,7 @@ class HttpSystemQueryAdapterTest {
         try(var handlers=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();var workers=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()){
             remote.setExecutor(handlers);remote.createContext("/internal/ai/v1/query",exchange->{try{exchange.getRequestBody().readAllBytes();entered.countDown();release.await();}catch(InterruptedException interrupted){Thread.currentThread().interrupt();}finally{ended.incrementAndGet();exchange.close();}});remote.start();
             Path tokenFile=temp.resolve("cancel-token");Files.writeString(tokenFile,"local-gateway-token");var clients=new java.util.concurrent.CopyOnWriteArrayList<java.net.http.HttpClient>();
-            var adapter=new HttpSystemQueryAdapter(new SystemQuerySettings(Map.of(OwnerSystem.valueOf("NEW"),new SystemQuerySettings.Endpoint(URI.create("http://localhost:"+remote.getAddress().getPort()),tokenFile))),CLOCK,new ContentSanitizer(),()->{var client=java.net.http.HttpClient.newBuilder().version(java.net.http.HttpClient.Version.HTTP_1_1).build();clients.add(client);return client;});
+            var adapter=new HttpSystemQueryAdapter(new SystemQuerySettings(Map.of(OwnerSystem.valueOf("NEW"),new SystemQuerySettings.Endpoint(URI.create("http://localhost:"+remote.getAddress().getPort()),tokenFile))),CLOCK,new ContentSanitizer(),new com.nori.ai.gateway.integration.fixtures.TransportOnlyToolCallGate(),()->{var client=java.net.http.HttpClient.newBuilder().version(java.net.http.HttpClient.Version.HTTP_1_1).build();clients.add(client);return client;});
             var tokens=new ArrayList<CancellationToken>();var results=new ArrayList<java.util.concurrent.Future<SystemQueryPort.Response>>();
             try{for(int i=0;i<3;i++){var token=new CancellationToken();tokens.add(token);results.add(workers.submit(()->adapter.query(request("{}","{\"type\":\"object\"}",10000,token))));}
                 assertThat(entered.await(5,java.util.concurrent.TimeUnit.SECONDS)).isTrue();tokens.forEach(token->token.signal(CancellationToken.Reason.CANCELLED));

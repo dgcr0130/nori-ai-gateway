@@ -7,3 +7,4 @@
 :adapter:ai-gateway-db-adapter com.nori.ai.gateway.persistence.SnapshotReuseIT
 :apps:ai-gateway-app com.nori.ai.gateway.app.job.ReviewedProjectionIT,com.nori.ai.gateway.app.web.DistributedSseIT
 :apps:ai-gateway-app com.nori.ai.gateway.app.job.KnowledgeRevisionIT,com.nori.ai.gateway.app.web.DistributedSseIT
+:apps:ai-gateway-app com.nori.ai.gateway.app.job.ToolCallGateIT

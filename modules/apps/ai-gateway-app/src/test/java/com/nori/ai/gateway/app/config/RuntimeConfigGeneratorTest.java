@@ -19,6 +19,10 @@ class RuntimeConfigGeneratorTest {
             assertThat(output.allocation().toolsPerPod()).isEqualTo(10);
             assertThat(output.allocation().sseConnectionsPerPod()).isEqualTo(running + 25);
             assertThat(output.allocation().rpcConnectionsPerPod()).isEqualTo(running + 20);
+            long expected=(2L*running+45)*1024+3*1024+16384+135L*(65536+4096)+10L*2097152;
+            assertThat(output.allocation().bufferBytesPerPod()).isEqualTo(expected);
+            var integration=RuntimeConfigDocument.child(RuntimeConfigDocument.child(RuntimeConfigDocument.child(output.relay(),"nori"),"ai"),"integration");
+            assertThat(((Map<?,?>)integration.get("control")).get("maxConnections")).isEqualTo(1);
             assertThat(output.revision()).matches("[0-9a-f]{64}");
             assertThat(output.helm().toString()).doesNotContain("replicaCount");
             assertThat(((Map<?, ?>) output.helm().get("aiRuntime")).get("activationRequiresFreshRuntimeVerification")).isEqualTo(true);
@@ -78,7 +82,7 @@ class RuntimeConfigGeneratorTest {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> RuntimeConfigGenerator.allocate(read(normal.replace("minimumIdle: 2", "minimumIdle: 21"))))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> RuntimeConfigGenerator.allocate(read(normal.replace("memoryBudgetBytesPerPod: 1048576", "memoryBudgetBytesPerPod: 16"))))
+        assertThatThrownBy(() -> RuntimeConfigGenerator.allocate(read(normal.replace("memoryBudgetBytesPerPod: 67108864", "memoryBudgetBytesPerPod: 16"))))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> RuntimeConfigGenerator.allocate(read(normal.replace("maxQueuedTotal: 1000", "maxQueuedTotal: 0"))))
                 .isInstanceOf(IllegalArgumentException.class);
@@ -157,6 +161,22 @@ class RuntimeConfigGeneratorTest {
         assertThat(Files.exists(link,java.nio.file.LinkOption.NOFOLLOW_LINKS)).isFalse();
     }
 
+    @Test void derivationVersionSeparatesNewCandidatesAndReproducesStoredLegacyAndLimits()throws Exception{
+        var input=read(source(100,20));var current=RuntimeConfigGenerator.generate(input);
+        var oldInput=new java.util.LinkedHashMap<>(RuntimeConfigDocument.child(RuntimeConfigDocument.child(current.gateway(),"ai"),"gateway"));oldInput.remove("runtime");oldInput.remove("derivationContractVersion");
+        var legacy=RuntimeConfigGenerator.generate(RuntimeConfigDocument.fromGateway(oldInput));
+        assertThat(current.revision()).isNotEqualTo(legacy.revision());assertThat(current.relayPayloadSha256()).isNotEqualTo(legacy.relayPayloadSha256());
+        assertThat(current.gateway().toString()).contains("derivationContractVersion=2");assertThat(legacy.gateway().toString()).doesNotContain("derivationContractVersion","control=");
+        Path old=directory.resolve("legacy");RuntimeConfigGenerator.write(legacy,old);
+        assertThat(RuntimeConfigGenerator.generate(RuntimeConfigDocument.readCandidate(old.resolve("gateway.yaml")))).isEqualTo(legacy);
+        var target=RuntimeConfigGenerator.generate(read(source(5,0)));var limit=RuntimeConfigGenerator.limit(legacy,target);
+        assertThat(limit.relayPayloadSha256()).isEqualTo(legacy.relayPayloadSha256());
+        Path limited=directory.resolve("legacy-limit");RuntimeConfigGenerator.write(limit,limited);RuntimeConfigDocument.readCandidate(limited.resolve("gateway.yaml"));
+        RuntimeConfigGenerator.write(current,old);assertThat(RuntimeConfigGenerator.generate(RuntimeConfigDocument.readCandidate(old.resolve("gateway.yaml")))).isEqualTo(current);
+        assertThatThrownBy(()->read(source(5,20).replace("    deployment:","    derivationContractVersion: 1\n    deployment:"))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(()->read(source(5,20).replace("queueWaitLimit: 60s","queueWaitLimit: PT0.000000001S"))).isInstanceOf(IllegalArgumentException.class);
+    }
+
     private RuntimeConfigDocument read(String text) throws Exception {
         Path file = directory.resolve("ai-gateway.yaml"); Files.writeString(file, text);
         return RuntimeConfigDocument.read(file);
@@ -177,7 +197,7 @@ class RuntimeConfigGeneratorTest {
                       peakBoundEvidence: {file: peak.json, sha256: %s}
                     tcDatabase: {connectionBudget: 160, existingWorkloadReservePerPod: 10, maxConnectionsPerTool: 1, minimumIdle: 2}
                     tcTool: {maxConcurrentTotal: 80, maxQueuedTotal: 1000, queueWaitLimit: 60s}
-                    relay: {reconnectMarginPerPod: 5, bufferBytesPerConnection: 1024, memoryBudgetBytesPerPod: 1048576, containerMemoryBytesPerPod: 1073741824, existingWorkloadReserveBytesPerPod: 268435456}
+                    relay: {reconnectMarginPerPod: 5, bufferBytesPerConnection: 1024, memoryBudgetBytesPerPod: 67108864, containerMemoryBytesPerPod: 1073741824, existingWorkloadReserveBytesPerPod: 268435456}
                     gatewayDatabase: {connectionBudget: 20, peakConcurrentInstances: 2, maximumPoolSize: 10, minimumIdle: 2}
                 """.formatted(running, queued, sha(peakEvidence()));
     }

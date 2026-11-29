@@ -50,7 +50,7 @@ public final class DiagnosticLog {
         return result.append('"').toString();
     }
     public static Map<String,Object> headers(Map<String,? extends Object> headers) {
-        var safe=new LinkedHashMap<String,Object>();headers.forEach((key,value)->safe.put(key,key.toLowerCase(Locale.ROOT).matches(".*(authorization|token|secret|key|assertion|cookie).*" )?"[MASKED]":mask(String.valueOf(value))));return safe;
+        var safe=new LinkedHashMap<String,Object>();headers.forEach((key,value)->safe.put(key,key.toLowerCase(Locale.ROOT).matches(".*(authorization|token|secret|key|assertion|cookie|x-ai-call).*" )?"[MASKED]":mask(String.valueOf(value))));return safe;
     }
     public static String fields(Object... fields) {
         var result=new StringBuilder();

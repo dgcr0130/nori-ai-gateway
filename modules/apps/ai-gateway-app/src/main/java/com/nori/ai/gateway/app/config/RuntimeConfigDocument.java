@@ -14,7 +14,7 @@ import org.yaml.snakeyaml.constructor.SafeConstructor;
 
 /** 단일 정본의 용량 입력을 읽습니다. 운영 환경의 실제 강제·수용성 판정은 활성화 준비와 구별합니다. */
 public record RuntimeConfigDocument(Map<String, Object> gateway, Capacity capacity, TcDeployment tcDeployment,
-        TcDatabase tcDatabase, TcTool tcTool, Relay relay, GatewayDatabase gatewayDatabase, int gatewayReplicas) {
+        TcDatabase tcDatabase, TcTool tcTool, Relay relay, GatewayDatabase gatewayDatabase, int gatewayReplicas, int derivationVersion) {
     public record Capacity(int running, int queued, Duration queueWait, Duration lifetime) {}
     public record TcDeployment(int replicas, boolean autoscaling, int minimum, int maximum, int cpuTarget,
             int maxSurge, int maxUnavailable, int peak, Path evidenceFile, String evidenceSha256) {}
@@ -40,10 +40,10 @@ public record RuntimeConfigDocument(Map<String, Object> gateway, Capacity capaci
         try (var reader = Files.newBufferedReader(source, java.nio.charset.StandardCharsets.UTF_8)) {
             parsed = new Yaml(new SafeConstructor(options)).load(reader);
         } catch(org.yaml.snakeyaml.error.YAMLException malformed) { throw invalid("YAML 문법 또는 중복키 오류"); }
-        return decode(object(parsed),source,candidate);
+        return decode(object(parsed),source,candidate,candidate);
     }
-    static RuntimeConfigDocument fromGateway(Map<String,Object> gateway) throws IOException { return decode(Map.of("ai",Map.of("gateway",gateway)),Path.of(".").toAbsolutePath(),false); }
-    private static RuntimeConfigDocument decode(Map<String,Object> root,Path source,boolean candidate) throws IOException {
+    static RuntimeConfigDocument fromGateway(Map<String,Object> gateway) throws IOException { return decode(Map.of("ai",Map.of("gateway",gateway)),Path.of(".").toAbsolutePath(),false,true); }
+    private static RuntimeConfigDocument decode(Map<String,Object> root,Path source,boolean candidate,boolean stored) throws IOException {
         fields(root, "ai");
         var ai = child(root, "ai"); fields(ai, "gateway");
         var gateway = child(ai, "gateway");
@@ -65,7 +65,9 @@ public record RuntimeConfigDocument(Map<String, Object> gateway, Capacity capaci
             digest(metadata.get("relayPayloadSha256")); digest(metadata.get("peakEvidenceSha256"));
         }
         fields(gateway, "systems", "documents", "classification", "search", "llm", "inference", "capacity",
-                "deployment", "tcDeployment", "tcDatabase", "tcTool", "relay", "gatewayDatabase");
+                "deployment", "tcDeployment", "tcDatabase", "tcTool", "relay", "gatewayDatabase", "derivationContractVersion");
+        int derivation=gateway.containsKey("derivationContractVersion")?integer(gateway.get("derivationContractVersion"),2):stored?1:2;
+        if(derivation>2)throw invalid("파생 계약 버전 불일치");
         validateExistingSettings(gateway);
         var cap = child(gateway, "capacity");
         fields(cap, "maxRunningJobs", "maxQueuedJobs", "queuedDepth", "generationConcurrency", "queueWaitLimit", "jobLifetimeLimit");
@@ -133,7 +135,7 @@ public record RuntimeConfigDocument(Map<String, Object> gateway, Capacity capaci
         if (gatewayDatabase.peakInstances() < gatewayReplicas) throw invalid("Gateway peak가 replica보다 작습니다");
         return new RuntimeConfigDocument(gateway, new Capacity(running, waiting, queueWait, lifetime),
                 new TcDeployment(replicas, enabled, minimum, maximum, cpu, surge, unavailable, peak, evidencePath, evidenceSha),
-                tcDatabase, tcTool, relayBudget, gatewayDatabase, gatewayReplicas);
+                tcDatabase, tcTool, relayBudget, gatewayDatabase, gatewayReplicas,derivation);
     }
 
     static Map<String, Object> child(Map<String, Object> source, String key) { return object(source.get(key)); }

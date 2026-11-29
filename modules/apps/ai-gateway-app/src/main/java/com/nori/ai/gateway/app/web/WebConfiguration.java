@@ -11,7 +11,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 @Configuration(proxyBeanMethods=false)
 @Import({QueryController.class,ConversationController.class,AnalysisController.class,JobEventStreamController.class,
     EvidenceSourceController.class,BlockExportController.class,AuditQueryController.class,ApiExceptionHandler.class,
-    FeedbackController.class,ReviewController.class,FeedbackExceptionHandler.class})
+    ToolCallControlController.class,FeedbackController.class,ReviewController.class,FeedbackExceptionHandler.class})
 public class WebConfiguration {
     @Bean ConversationCursor conversationCursor() {return new ConversationCursor();}
     @Bean ReviewCursor reviewCursor(){return new ReviewCursor();}

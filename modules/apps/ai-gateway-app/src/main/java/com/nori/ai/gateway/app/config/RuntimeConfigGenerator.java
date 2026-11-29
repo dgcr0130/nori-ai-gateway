@@ -44,7 +44,11 @@ public final class RuntimeConfigGenerator {
         var relayInput = child(input.gateway(), "relay");
         int rpcReserve = relayInput.containsKey("rpcConnectionReservePerPod") ? integer(relayInput.get("rpcConnectionReservePerPod"), 0) : 0;
         int rpc = Math.addExact(Math.addExact(input.capacity().running(), input.capacity().queued()), rpcReserve);
-        long buffers = Math.multiplyExact(Math.addExact(Math.addExact((long) sse, rpc), queued), input.relay().bufferBytes());
+        long controlBuffer=Math.max(512,Math.min(65536,input.relay().bufferBytes()));
+        long buffers=Math.addExact(Math.multiplyExact(Math.addExact((long)sse,rpc),input.relay().bufferBytes()),Math.addExact(Math.multiplyExact(controlBuffer,3),16384));
+        buffers=Math.addExact(buffers,Math.multiplyExact(Math.addExact(concurrent,queued),65536L+4096L));
+        buffers=Math.addExact(buffers,Math.multiplyExact(concurrent,2097152L));
+        if(input.derivationVersion()==1)buffers=Math.multiplyExact(Math.addExact(Math.addExact((long)sse,rpc),queued),input.relay().bufferBytes());
         if (buffers > input.relay().memoryBudget()
                 || Math.addExact(input.relay().memoryBudget(), input.relay().existingMemoryReserve()) > input.relay().containerMemory())
             throw invalid("TC 연결·대기 버퍼 메모리 예산 부족");
@@ -68,6 +72,7 @@ public final class RuntimeConfigGenerator {
             throw invalid("강제 peak 근거의 범위·종류 불일치");
         digest(peakEvidence.get("scopeSha256"));
         var normalized = new LinkedHashMap<>(input.gateway());
+        if(input.derivationVersion()==2)normalized.put("derivationContractVersion",2);
         var normalizedDeployment = new LinkedHashMap<>(child(normalized, "tcDeployment"));
         normalizedDeployment.put("peakBoundEvidence", Map.of("file", input.tcDeployment().evidenceFile().toString(), "sha256", input.tcDeployment().evidenceSha256()));
         normalized.put("tcDeployment", normalizedDeployment);
@@ -75,13 +80,17 @@ public final class RuntimeConfigGenerator {
                 "queueWaitLimit", input.capacity().queueWait().toString(), "jobLifetimeLimit", input.capacity().lifetime().toString()));
         String contentSha = hash(bytes(normalized));
         String revision = contentSha;
-        var relayPayload = Map.<String, Object>of(
+        var relayPayload = new LinkedHashMap<>(Map.<String, Object>of(
                 "sse", Map.of("maxConnections", allocation.sseConnectionsPerPod(), "bufferBytesPerConnection", input.relay().bufferBytes(),
                         "lifetime", input.capacity().lifetime().toString()),
                 "rpc", Map.of("maxConnections", allocation.rpcConnectionsPerPod(), "bufferBytesPerConnection", input.relay().bufferBytes()),
                 "tool", Map.of("maxConcurrent", allocation.toolsPerPod(), "maxQueued", allocation.queuedToolsPerPod(),
-                        "queueWaitLimit", input.tcTool().queueWait().toString()),
-                "database", Map.of("maximumPoolSize", allocation.hikariMaximum(), "minimumIdle", allocation.hikariMinimumIdle()));
+                        "queueWaitLimit", input.tcTool().queueWait().toString(),"requestBytesPerConnection",65536,"responseBytesPerExecution",1048576),
+                "control",Map.of("protocolVersion",1,"queryProtocolVersion",2,"maxConnections",1,"reservedBytesPerConnection",3*Math.max(512,Math.min(65536,input.relay().bufferBytes()))+16384,"bufferBytesPerConnection",Math.max(512,Math.min(65536,input.relay().bufferBytes())),"metadataBytesPerCall",4096,"requestTimeoutMillis",Math.max(1,Math.min(2000,input.tcTool().queueWait().toMillis()))),
+                "database", Map.of("maximumPoolSize", allocation.hikariMaximum(), "minimumIdle", allocation.hikariMinimumIdle())));
+        if(input.derivationVersion()==1){
+            relayPayload.remove("control");relayPayload.put("tool",Map.of("maxConcurrent",allocation.toolsPerPod(),"maxQueued",allocation.queuedToolsPerPod(),"queueWaitLimit",input.tcTool().queueWait().toString()));
+        }
         String relaySha = hash(bytes(relayPayload));
         var metadata = Map.<String, Object>of("configRevision", revision, "normalizedSha256", contentSha, "relayPayloadSha256", relaySha,
                 "peakEvidenceSha256", input.tcDeployment().evidenceSha256(), "activationRequiresFreshRuntimeVerification", true);

@@ -49,4 +49,11 @@ class HttpDiagnosticFilterTest {
         String id=request.getAttribute(HttpDiagnosticFilter.REQUEST_ID_ATTRIBUTE).toString();assertThat(response.getStatus()).isEqualTo(401);assertThat(response.getContentAsString()).contains(id);assertThat(logs()).contains(id);assertThat(MDC.get("requestId")).isNull();
     }
     @Test void actuatorProducesNoDiagnosticLog() throws Exception {new HttpDiagnosticFilter().doFilter(new MockHttpServletRequest("GET","/actuator/health"),new MockHttpServletResponse(),(input,output)->{});assertThat(captured.list).isEmpty();}
+    @Test void controlTicketsAndCorrelationAreNeverLoggedEvenForMalformedBody()throws Exception{
+        var request=new MockHttpServletRequest("POST",com.nori.ai.gateway.app.web.ToolCallControlController.PATH);
+        request.setContentType("application/json");request.addHeader("X-AI-Call-Id","correlation-marker");request.addHeader("X-AI-Call-Ticket","ticket-marker");request.setContent("malformed ticket-body-marker".getBytes(StandardCharsets.UTF_8));
+        new HttpDiagnosticFilter().doFilter(request,new MockHttpServletResponse(),(input,output)->{input.getInputStream().readAllBytes();output.getWriter().write("claim-response-marker");});
+        assertThat(logs()).contains("[CONTROL MASKED]").doesNotContain("correlation-marker","ticket-marker","ticket-body-marker","claim-response-marker");
+    }
+
 }

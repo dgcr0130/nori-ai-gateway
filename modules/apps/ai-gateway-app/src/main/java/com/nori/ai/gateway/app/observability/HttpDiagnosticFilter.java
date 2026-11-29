@@ -37,8 +37,8 @@ public final class HttpDiagnosticFilter implements Filter {
         finally {
             @SuppressWarnings("unchecked") var completedContext=(Map<String,String>)http.getAttribute(CONTEXT_ATTRIBUTE);
             try(var completed=LogContext.open(completedContext==null?MDC.getCopyOfContextMap():completedContext)) {
-                DiagnosticLog.body(LOG,System.Logger.Level.INFO,"HTTP_REQUEST_BODY",assertionSafe(text(input.getContentAsByteArray(),input.getCharacterEncoding())),"requestId",requestId,"method",http.getMethod(),"path",http.getRequestURI());
-                if(cached!=null&&!http.isAsyncStarted())DiagnosticLog.body(LOG,System.Logger.Level.INFO,"HTTP_RESPONSE_BODY",text(cached.getContentAsByteArray(),cached.getCharacterEncoding()),"requestId",requestId,"status",cached.getStatus());
+                DiagnosticLog.body(LOG,System.Logger.Level.INFO,"HTTP_REQUEST_BODY",http.getRequestURI().equals(com.nori.ai.gateway.app.web.ToolCallControlController.PATH)?"[CONTROL MASKED]":assertionSafe(text(input.getContentAsByteArray(),input.getCharacterEncoding())),"requestId",requestId,"method",http.getMethod(),"path",http.getRequestURI());
+                if(cached!=null&&!http.isAsyncStarted())DiagnosticLog.body(LOG,System.Logger.Level.INFO,"HTTP_RESPONSE_BODY",http.getRequestURI().equals(com.nori.ai.gateway.app.web.ToolCallControlController.PATH)?"[CONTROL MASKED]":text(cached.getContentAsByteArray(),cached.getCharacterEncoding()),"requestId",requestId,"status",cached.getStatus());
                 int status=failed?500:output.getStatus();
                 DiagnosticLog.event(LOG,status>=500?System.Logger.Level.WARNING:System.Logger.Level.INFO,"HTTP_RESPONSE_SENT","requestId",requestId,"method",http.getMethod(),"path",http.getRequestURI(),"status",status,"durationMs",(System.nanoTime()-started)/1_000_000,"async",http.isAsyncStarted(),"completed",!failed);
             } finally {try{if(cached!=null&&!http.isAsyncStarted())cached.copyBodyToResponse();}finally{MDC.remove("requestId");}}
