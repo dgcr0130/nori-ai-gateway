@@ -17,6 +17,7 @@ import static org.mockito.Mockito.*;
 
 /** 실제 Tool 생산 자료의 마지막 쓰기만 독립적으로 경합·실패시킵니다. */
 class WorkflowTerminalCommitIT extends P09QueueSupport {
+    @Override protected long runtimeJobs(){return 2;}
     static final class CallFault { final java.util.concurrent.atomic.AtomicReference<Throwable> next=new java.util.concurrent.atomic.AtomicReference<>(); }
     static final class ClockTrip { volatile Thread thread; int calls; void arm(){calls=0;thread=Thread.currentThread();} }
     @org.springframework.boot.test.context.TestConfiguration(proxyBeanMethods=false) static class ClockConfiguration {

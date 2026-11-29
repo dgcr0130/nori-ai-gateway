@@ -13,6 +13,10 @@ public class P02JdbcProbe {
     public static final class Measurements {
         final AtomicLong borrowNanos=new AtomicLong(),holdNanos=new AtomicLong(),txNanos=new AtomicLong(),lockSqlNanos=new AtomicLong();
         final AtomicInteger inUse=new AtomicInteger(),workflows=new AtomicInteger(),workflowsInTx=new AtomicInteger();
+        final AtomicLong sqlExecutions=new AtomicLong(),leaseQueries=new AtomicLong(),dispatchQueries=new AtomicLong();
+        final AtomicReference<String> dispatchSql=new AtomicReference<>();volatile boolean failNotifications;
+        final java.util.concurrent.ConcurrentMap<Long,AtomicLong> threadExecutions=new java.util.concurrent.ConcurrentHashMap<>();
+        long currentThreadQueries(){var count=threadExecutions.get(Thread.currentThread().threadId());return count==null?0:count.get();}
         public void workflow(){workflows.incrementAndGet();if(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())workflowsInTx.incrementAndGet();}
         private void max(AtomicLong metric,long start){metric.accumulateAndGet(System.nanoTime()-start,Math::max);}
         public String report(){return "borrowMaxUs="+borrowNanos.get()/1000+" connectionHoldMaxUs="+holdNanos.get()/1000+" txMaxUs="+txNanos.get()/1000+" lockSqlMaxUs="+lockSqlNanos.get()/1000+" inUse="+inUse.get()+" workflowInTx="+workflowsInTx.get();}
@@ -47,8 +51,9 @@ public class P02JdbcProbe {
         });
     }
     private static PreparedStatement statement(PreparedStatement raw,String sql,Measurements m){
+        if(sql.contains("WITH executable AS"))m.dispatchSql.set(sql);
         return (PreparedStatement)Proxy.newProxyInstance(PreparedStatement.class.getClassLoader(),new Class<?>[]{PreparedStatement.class},(proxy,method,args)->{
-            long started=System.nanoTime();try{return invoke(raw,method,args);}finally{if(method.getName().startsWith("execute")&&sql.contains("FOR UPDATE"))m.max(m.lockSqlNanos,started);}
+            long started=System.nanoTime();try{if(m.failNotifications&&sql.contains("pg_notify")&&method.getName().startsWith("execute"))throw new SQLTransientConnectionException("격리 알림 전송 실패");return invoke(raw,method,args);}finally{if(method.getName().startsWith("execute")){m.sqlExecutions.incrementAndGet();m.threadExecutions.computeIfAbsent(Thread.currentThread().threadId(),id->new AtomicLong()).incrementAndGet();if(sql.contains("lease_until"))m.leaseQueries.incrementAndGet();if(sql.contains("WITH executable AS"))m.dispatchQueries.incrementAndGet();if(sql.contains("FOR UPDATE"))m.max(m.lockSqlNanos,started);}}
         });
     }
     private static Object invoke(Object target,Method method,Object[] args)throws Throwable{

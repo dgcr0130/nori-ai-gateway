@@ -22,9 +22,11 @@ public final class JobTimeoutSweeper implements AutoCloseable {
     public void sweepNow(){
         if(pauses.map(p->p.held(PausePointRegistry.Point.SWEEPER_HOLD)).orElse(false))return;
         var now=clock.instant();
-        for(var job:jobs.nonterminal()){
-            if(job.status().equals("QUEUED")&&now.isAfter(job.queueDeadline(capacity.queueWaitLimit()))){com.nori.ai.gateway.core.logging.DiagnosticLog.event(System.getLogger(getClass().getName()),System.Logger.Level.WARNING,"JOB_QUEUE_TIMEOUT","jobId",job.jobId(),"reason","QUEUE_TIMEOUT");terminal.commit(job.jobId(),TerminalSpec.forCause(TerminalSpec.Cause.QUEUE_TIMEOUT));}
-            else if(job.status().equals("RUNNING")&&now.isAfter(job.jobDeadline(capacity.jobLifetimeLimit())))slots.signalIfActive(job.jobId(),CancellationToken.Reason.TIMEOUT);
+        for(var job:jobs.maintenanceCandidates(now,256)){
+            if(job.status().equals("QUEUED")&&!jobs.registered(job.ownerSystem()))terminal.commit(job.jobId(),TerminalSpec.forCause(TerminalSpec.Cause.START_GATE_DENIED));
+            else if(job.status().equals("QUEUED")&&now.isAfter(job.queueDeadline(capacity.queueWaitLimit()))){com.nori.ai.gateway.core.logging.DiagnosticLog.event(System.getLogger(getClass().getName()),System.Logger.Level.WARNING,"JOB_QUEUE_TIMEOUT","jobId",job.jobId(),"reason","QUEUE_TIMEOUT");terminal.commit(job.jobId(),TerminalSpec.forCause(TerminalSpec.Cause.QUEUE_TIMEOUT));}
+            else if(job.status().equals("RUNNING")&&now.isAfter(job.jobDeadline(capacity.jobLifetimeLimit()))){slots.signalIfActive(job.jobId(),CancellationToken.Reason.TIMEOUT);terminal.commit(job.jobId(),TerminalSpec.forCause(TerminalSpec.Cause.JOB_TIMEOUT));}
+            else if(jobs.cancellationRequested(job.jobId()))terminal.commit(job.jobId(),TerminalSpec.forCause(TerminalSpec.Cause.CANCELLED));
         }
     }
     public boolean started(){return started;}

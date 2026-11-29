@@ -7,10 +7,10 @@ import java.util.*;
 
 public final class SlotLedger {
     private final Map<String,CancellationToken> active=new HashMap<>();
-    private final Set<String> released=new HashSet<>();
     private final Set<String> terminated=new HashSet<>();
+    private long releaseCount;
     public synchronized CancellationToken claim(String jobId){
-        if(active.containsKey(jobId)||released.contains(jobId))throw new IllegalStateException("실행 슬롯을 중복 확보할 수 없습니다");
+        if(active.containsKey(jobId))throw new IllegalStateException("실행 슬롯을 중복 확보할 수 없습니다");
         var token=new CancellationToken();active.put(jobId,token);event(System.getLogger(getClass().getName()),INFO,"JOB_SLOT_CLAIMED","jobId",jobId,"running",active.size());return token;
     }
     public synchronized Optional<CancellationToken> token(String jobId){return Optional.ofNullable(active.get(jobId));}
@@ -22,13 +22,12 @@ public final class SlotLedger {
     }
     public synchronized void markTerminated(String jobId){
         if(active.containsKey(jobId))terminated.add(jobId);
-        else if(!released.contains(jobId))throw new IllegalStateException("확보한 실행 슬롯이 없습니다");
     }
     public synchronized boolean terminated(String jobId){return terminated.contains(jobId);}
     public synchronized void release(String jobId){
-        if(released.contains(jobId))throw new IllegalStateException("실행 슬롯이 중복 반납되었습니다");
-        if(active.remove(jobId)!=null){terminated.remove(jobId);released.add(jobId);event(System.getLogger(getClass().getName()),INFO,"JOB_SLOT_RELEASED","jobId",jobId,"running",active.size());}
+        if(active.remove(jobId)!=null){terminated.remove(jobId);releaseCount++;event(System.getLogger(getClass().getName()),INFO,"JOB_SLOT_RELEASED","jobId",jobId,"running",active.size());}
     }
     public synchronized int activeCount(){return active.size();}
-    public synchronized int releaseCount(){return released.size();}
+    public synchronized long releaseCount(){return releaseCount;}
+    public synchronized List<String> jobIds(){return active.keySet().stream().sorted().toList();}
 }

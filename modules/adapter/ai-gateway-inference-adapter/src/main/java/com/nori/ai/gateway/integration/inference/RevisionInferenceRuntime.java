@@ -1,0 +1,32 @@
+package com.nori.ai.gateway.integration.inference;
+
+import com.nori.ai.gateway.core.budget.*;
+import com.nori.ai.gateway.core.job.GenerationSemaphore;
+import com.nori.ai.gateway.integration.tokenizer.*;
+import org.springframework.core.env.Environment;
+
+/** revision 참조 수명에 묶인 모델·계수·전송 묶음입니다. 전역 permit 라우터는 동일 접점에서 연결합니다. */
+public final class RevisionInferenceRuntime implements AutoCloseable {
+    private final InferenceModelConfiguration models=new InferenceModelConfiguration();
+    public final LlmSettings settings;
+    public final HfTokenizerCounter tokenizer;
+    public final PromptTokenCounter counter;
+    public final SpringAiOpenAiInferenceClient client;
+    public RevisionInferenceRuntime(Environment environment,GenerationSemaphore sharedGeneration){
+        this(environment,sharedGeneration,(transport,counter)->transport);
+    }
+    public RevisionInferenceRuntime(Environment environment,GenerationSemaphore sharedGeneration,java.util.function.BiFunction<ChatTransport,PromptTokenCounting,ChatTransport> decorator){
+        settings=LlmSettings.load(environment);var endpoint=new InferenceEndpointConfig(environment);
+        tokenizer=new HfTokenizerCounter(settings);
+        try{
+            var renderer=new ConfiguredChatTemplateRenderer(settings.tokenCounting().template());counter=new PromptTokenCounter(renderer,tokenizer);
+            var selected=ModelProfileSettings.selected(environment);
+            var truncation=selected==null?new TruncationDetector():TruncationDetector.fromUsage(selected.generation().usage());
+            var preflight=new PreCallBudgetAssert(counter,settings.policy(),tokenizer::countText);
+            var openai=models.inferenceOpenAiClient(endpoint);
+            client=new SpringAiOpenAiInferenceClient(decorator.apply(models.springAiChatTransport(models.openAiChatModel(openai,endpoint,settings.policy()),renderer),counter),
+                models.configuredEmbeddingModel(openai,endpoint,environment),preflight,truncation,sharedGeneration,endpoint,environment);
+        }catch(RuntimeException failure){models.destroy();tokenizer.close();throw failure;}
+    }
+    @Override public void close(){try{models.destroy();}finally{tokenizer.close();}}
+}

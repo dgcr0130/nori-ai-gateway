@@ -24,6 +24,7 @@ public final class RuntimeReservationRepository implements RuntimeReservationPor
     @Override public Reservation reserve(VerifiedSystemScope scope,String jobId){
         requireTx();
         var a=active();if(a.get("revision")==null||!Boolean.TRUE.equals(a.get("admission_open"))||number(a,"worker_protocol")!=RuntimeConfigRepository.WORKER_PROTOCOL)throw new Unavailable(false);
+        if(!RuntimeRegistration.current(jdbc,scope.boundSystem().name(),false))throw new Unavailable(false);
         var p=pools();if(number(p.get("ADMISSION"),"held")>=number(p.get("ADMISSION"),"desired"))throw new Unavailable(true);
         var rows=jdbc.sql("SELECT conversation_id,created_at FROM gw.job WHERE id=:id AND owner_system=:system AND actor_ref=:actor AND status='QUEUED'")
             .param("id",jobId).param("system",scope.boundSystem().name()).param("actor",scope.actorRef().value()).query().listOfRows();
@@ -42,6 +43,8 @@ public final class RuntimeReservationRepository implements RuntimeReservationPor
             """).param("revision",a.get("revision")).param("kind",kind).param("epoch",a.get("limit_epoch")).param("run",run)
             .param("queueSeconds",policy.get("queue_wait_seconds")).param("jobSeconds",policy.get("job_lifetime_seconds")).param("id",jobId).update();
         jdbc.sql("UPDATE gw.capacity_pool SET held=held+1,updated_at=clock_timestamp() WHERE pool_key='ADMISSION' OR (:run AND pool_key='JOB')").param("run",run).update();
+        jdbc.sql("INSERT INTO gw.dispatch_actor(owner_system,actor_ref,last_dispatch_seq) SELECT :owner,:actor,coalesce(max(last_dispatch_seq),0) FROM gw.dispatch_actor ON CONFLICT(owner_system,actor_ref) DO NOTHING")
+            .param("owner",scope.boundSystem().name()).param("actor",scope.actorRef().value()).update();
         return new Reservation((String)a.get("revision"),kind,number(a,"limit_epoch"));
     }
     /** Job→대화→active→정렬 pool 순서. 실제 실행 중인 예약은 축소 정규화에서 제외합니다. */
@@ -66,15 +69,19 @@ public final class RuntimeReservationRepository implements RuntimeReservationPor
             """).update();return changed;
     }
     public boolean claim(String jobId,java.time.Instant now){
+        return claim(jobId,now,List.of());
+    }
+    public boolean claim(String jobId,java.time.Instant now,List<String> lockedJobs){
         requireTx();
         jdbc.sql("SELECT id FROM gw.job WHERE id=:id FOR UPDATE").param("id",jobId).query(String.class).optional();
-        var rows=jdbc.sql("SELECT j.status,j.cancel_requested_at,r.job_held,r.admission_held,r.limit_epoch,r.queue_deadline,r.job_deadline FROM gw.job j JOIN gw.job_runtime r ON r.job_id=j.id WHERE j.id=:id FOR UPDATE OF r")
+        var rows=jdbc.sql("SELECT j.status,j.owner_system,j.cancel_requested_at,r.job_held,r.admission_held,r.limit_epoch,r.queue_deadline,r.job_deadline FROM gw.job j JOIN gw.job_runtime r ON r.job_id=j.id WHERE j.id=:id FOR UPDATE OF r")
             .param("id",jobId).query().listOfRows();if(rows.isEmpty())return false;
         var r=rows.getFirst();if(!"QUEUED".equals(r.get("status"))||r.get("cancel_requested_at")!=null||!Boolean.TRUE.equals(r.get("admission_held")))return false;
         // JDBC의 microsecond 저장 정밀도로 현재 시각을 내리기 전에 실제 정책 경계를 판정합니다.
         if(now.isAfter(((java.sql.Timestamp)r.get("queue_deadline")).toInstant())||now.isAfter(((java.sql.Timestamp)r.get("job_deadline")).toInstant()))return false;
         lockConversation(jobId);var a=active();var p=pools();
         if(a.get("revision")==null||Boolean.TRUE.equals(a.get("normalization_pending")))return false;
+        if(!RuntimeRegistration.current(jdbc,(String)r.get("owner_system"),false))return false;
         if(jdbc.sql("""
             SELECT EXISTS(SELECT 1 FROM gw.conversation_execution e JOIN gw.job j ON j.conversation_id=e.conversation_id WHERE j.id=:id)
             OR EXISTS(SELECT 1 FROM gw.job j JOIN gw.job older ON older.conversation_id=j.conversation_id AND older.seq<j.seq WHERE j.id=:id AND older.status IN ('QUEUED','RUNNING'))
@@ -82,8 +89,13 @@ public final class RuntimeReservationRepository implements RuntimeReservationPor
         boolean held=Boolean.TRUE.equals(r.get("job_held"));
         if(held&&number(r,"limit_epoch")!=number(a,"limit_epoch"))return false;
         if(!held){
-            if(number(p.get("JOB"),"held")>=number(p.get("JOB"),"desired"))return false;
-            jdbc.sql("UPDATE gw.capacity_pool SET held=held+1,updated_at=clock_timestamp() WHERE pool_key='JOB'").update();
+            if(number(p.get("JOB"),"held")>=number(p.get("JOB"),"desired")){
+                if(number(p.get("JOB"),"held")>number(p.get("JOB"),"desired")||lockedJobs.isEmpty())return false;
+                // 후보 선택 전에 잠근 미사용 예약만 이전합니다. active/pool 뒤 다른 Job 잠금을 기다리지 않습니다.
+                var donor=jdbc.sql("SELECT r.job_id FROM gw.job_runtime r JOIN gw.job j ON j.id=r.job_id WHERE r.job_id IN (:locked) AND r.job_id<>:id AND j.status='QUEUED' AND r.admission_held AND r.job_held AND r.owner_instance IS NULL ORDER BY j.seq DESC LIMIT 1")
+                    .param("locked",lockedJobs).param("id",jobId).query(String.class).optional();if(donor.isEmpty())return false;
+                jdbc.sql("UPDATE gw.job_runtime SET job_held=false,reservation_kind='WAIT_RESERVED',limit_epoch=:epoch WHERE job_id=:id").param("epoch",a.get("limit_epoch")).param("id",donor.get()).update();
+            }else jdbc.sql("UPDATE gw.capacity_pool SET held=held+1,updated_at=clock_timestamp() WHERE pool_key='JOB'").update();
             jdbc.sql("UPDATE gw.job_runtime SET job_held=true,reservation_kind='RUN_RESERVED',limit_epoch=:epoch WHERE job_id=:id").param("epoch",a.get("limit_epoch")).param("id",jobId).update();
         }else if(number(p.get("JOB"),"held")>number(p.get("JOB"),"desired"))return false;
         jdbc.sql("INSERT INTO gw.conversation_execution(owner_system,actor_ref,conversation_id,job_id,attempt) SELECT owner_system,actor_ref,conversation_id,id,0 FROM gw.job WHERE id=:id").param("id",jobId).update();return true;

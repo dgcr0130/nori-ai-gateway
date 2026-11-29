@@ -44,18 +44,38 @@ class ArchitectureRulesTest {
     private static Map<String,Set<String>> queueBoundaries(){
         var rules=new LinkedHashMap<String,Set<String>>();
         rules.put("queue.AdmissionLookupRepository.find(com.nori.ai.gateway.core.scope.VerifiedSystemScope,java.lang.String)",Set.of("app.job.IdempotentAdmissionLookup"));
-        rules.put("queue.QueueJobRepository.count(java.lang.String)",Set.of("app.job.JobAdmissionService","app.job.JobDispatcher","app.hooks.TestHookController"));
-        rules.put("queue.QueueJobRepository.nonterminal()",Set.of("app.job.JobTimeoutSweeper","app.job.recovery.StartupRecoveryRunner"));
-        rules.put("queue.QueueJobRepository.nextQueued()",Set.of("app.job.JobDispatcher"));
-        rules.put("queue.QueueJobRepository.start(java.lang.String,java.time.Instant)",Set.of("app.job.JobDispatcher"));
+        rules.put("queue.QueueJobRepository.count(java.lang.String)",Set.of("app.job.JobAdmissionService","app.hooks.TestHookController"));
+        rules.put("queue.QueueJobRepository.nonterminal()",Set.of("app.job.recovery.StartupRecoveryRunner"));
+        rules.put("queue.QueueJobRepository.nextQueued()",Set.of());
+        rules.put("queue.QueueJobRepository.start(java.lang.String,java.time.Instant)",Set.of());
+        rules.put("queue.QueueJobRepository.normalize(int)",Set.of("app.job.JobDispatcher"));
+        rules.put("queue.QueueJobRepository.notifyReady()",Set.of("app.job.JobDispatcher"));
+        rules.put("queue.QueueJobRepository.cancellationRequested(java.lang.String)",Set.of("app.job.JobTimeoutSweeper"));
+        rules.put("queue.QueueJobRepository.registered(com.nori.ai.gateway.core.scope.OwnerSystem)",Set.of("app.job.JobTimeoutSweeper","app.job.recovery.StartupRecoveryRunner"));
+        rules.put("queue.RuntimeRegistration.current(org.springframework.jdbc.core.simple.JdbcClient,java.lang.String,boolean)",Set.of("persistence.queue.QueueJobRepository","persistence.queue.RuntimeReservationRepository","persistence.queue.JobTerminalCommitter"));
+        rules.put("queue.QueueJobRepository.maintenanceCandidates(java.time.Instant,int)",Set.of("app.job.JobTimeoutSweeper"));
+        rules.put("queue.QueueJobRepository.claimBatch(java.lang.String,java.time.Duration,java.time.Instant,int)",Set.of("app.job.JobDispatcher"));
+        rules.put("queue.WorkerLeaseRepository.assign(java.lang.String,java.lang.String,java.time.Duration)",Set.of("persistence.queue.QueueJobRepository"));
+        rules.put("queue.WorkerLeaseRepository.current(com.nori.ai.gateway.core.job.JobExecution,java.time.Instant)",Set.of("app.job.WorkerLeaseManager"));
+        rules.put("queue.WorkerLeaseRepository.cancelled(com.nori.ai.gateway.core.job.JobExecution)",Set.of("app.job.WorkerLeaseManager"));
+        rules.put("queue.WorkerLeaseRepository.assertCurrent(com.nori.ai.gateway.core.job.JobExecution,java.time.Clock)",Set.of("persistence.repository.ScopedJdbc"));
+        rules.put("queue.WorkerLeaseRepository.renew(java.lang.String,java.util.Collection,java.time.Duration)",Set.of("app.job.WorkerLeaseManager"));
+        rules.put("queue.WorkerLeaseRepository.expired(int)",Set.of("app.job.WorkerLeaseManager"));
+        rules.put("queue.JobQueueNotifications.start(java.lang.Runnable)",Set.of("app.job.JobDispatcher"));
+        rules.put("queue.JobQueueNotifications.close()",Set.of("app.job.JobDispatcher"));
         rules.put("queue.RuntimeReservationRepository.reserve(com.nori.ai.gateway.core.scope.VerifiedSystemScope,java.lang.String)",Set.of("app.job.JobAdmissionService"));
         rules.put("queue.RuntimeReservationRepository.normalizeUnused(int)",Set.of("persistence.queue.QueueJobRepository"));
         rules.put("queue.RuntimeReservationRepository.claim(java.lang.String,java.time.Instant)",Set.of("persistence.queue.QueueJobRepository"));
+        rules.put("queue.RuntimeReservationRepository.claim(java.lang.String,java.time.Instant,java.util.List)",Set.of("persistence.queue.QueueJobRepository"));
         rules.put("queue.RuntimeReservationRepository.release(java.lang.String)",Set.of("persistence.queue.JobTerminalCommitter"));
         // P02가 공급한 전환 저장 API는 P08 coordinator/최초 전환의 소유입니다. 현재 생산 호출자는 없어야 합니다.
         rules.put("queue.RuntimeReservationRepository.bindLegacyWaiting(java.lang.String,com.nori.ai.gateway.persistence.queue.RuntimeReservationRepository$LegacyPolicy,int)",Set.of());
         rules.put("queue.RuntimeConfigRepository.prepare(com.nori.ai.gateway.persistence.queue.RuntimeConfigRepository$Revision)",Set.of());
         rules.put("queue.RuntimeConfigRepository.snapshot()",Set.of());
+        rules.put("queue.RuntimeConfigRepository.executionRevision(java.lang.String)",Set.of("app.config.RuntimeConfigRegistry"));
+        rules.put("queue.RuntimeConfigRepository.revisionDocument(java.lang.String)",Set.of("app.config.RuntimeConfigRegistry"));
+        rules.put("queue.RuntimeConfigRepository.executionReferenced(java.lang.String)",Set.of("app.config.RuntimeConfigRegistry"));
+        rules.put("queue.RuntimeConfigRepository.prepareExecutionBundle(java.lang.String,java.lang.String,java.lang.String)",Set.of("app.config.RuntimeConfigRegistry"));
         rules.put("queue.RuntimeConfigRepository.begin(java.lang.String,java.lang.String,long,java.lang.String,java.lang.String)",Set.of());
         rules.put("queue.RuntimeConfigRepository.activateLimit(java.lang.String,long,com.nori.ai.gateway.persistence.queue.RuntimeConfigRepository$Ack)",Set.of());
         rules.put("queue.RuntimeConfigRepository.advanceDrain(java.lang.String,long,java.lang.String,java.lang.String)",Set.of());
@@ -63,7 +83,8 @@ class ArchitectureRulesTest {
         rules.put("queue.RuntimeConfigRepository.acquireGuard(java.lang.String,long,long,java.lang.String,java.lang.String,java.lang.String,java.lang.String)",Set.of());
         rules.put("queue.RuntimeConfigRepository.completeGuard(java.lang.String,long,java.lang.String,java.lang.String,com.nori.ai.gateway.persistence.queue.RuntimeConfigRepository$Ack,boolean)",Set.of());
         rules.put("queue.JobDelegationReader.forWorker(java.lang.String)",Set.of("app.job.JobWorker"));
-        rules.put("queue.JobTerminalCommitter.commit(java.lang.String,com.nori.ai.gateway.core.job.TerminalSpec)",Set.of("app.job.JobWorker","app.job.JobTimeoutSweeper","app.job.JobCancellationService","app.job.recovery.StartupRecoveryRunner"));
+        rules.put("queue.JobTerminalCommitter.commit(java.lang.String,com.nori.ai.gateway.core.job.TerminalSpec)",Set.of("app.job.JobWorker","app.job.WorkerLeaseManager","app.job.JobTimeoutSweeper","app.job.JobCancellationService","app.job.recovery.StartupRecoveryRunner"));
+        rules.put("queue.JobTerminalCommitter.commit(com.nori.ai.gateway.core.job.JobExecution,com.nori.ai.gateway.core.job.TerminalSpec)",Set.of("app.job.JobWorker"));
         rules.put("queue.JobEventPublisher.publish(long)",Set.of("persistence.queue.JobTerminalCommitter"));
         rules.put("queue.JobEventPublisher.publishQueued(java.lang.String)",Set.of("app.job.JobDispatcher"));
         rules.put("queue.JobEventPublisher.publishStarted(java.lang.String)",Set.of("app.job.JobDispatcher"));
@@ -72,7 +93,7 @@ class ArchitectureRulesTest {
         for(String method:List.of("beforeCommit","afterCommit"))rules.put("queue.TerminalCommitObserver."+method+"(java.lang.String)",Set.of("persistence.queue.JobTerminalCommitter"));
         rules.put("queue.recovery.InstanceEpochRepository.find()",Set.of("app.job.recovery.RecoveryModeRouter"));
         rules.put("queue.recovery.InstanceEpochRepository.insertIfAbsent(java.lang.String,java.time.Instant)",Set.of("app.job.recovery.RecoveryModeRouter"));
-        rules.put("queue.recovery.CacheInvalidationRepository.deleteAllCacheEntries()",Set.of("app.job.recovery.StartupRecoveryRunner"));
+        rules.put("queue.recovery.CacheInvalidationRepository.deleteAllCacheEntries()",Set.of());
         rules.put("queue.recovery.DbSystemIdentifierReader.read()",Set.of("app.job.recovery.RecoveryModeRouter"));
         rules.put("queue.recovery.DatabaseEmptinessProbe.isEmpty()",Set.of("app.job.recovery.RecoveryModeRouter"));
         return rules;
@@ -150,7 +171,7 @@ class ArchitectureRulesTest {
             }
             for (var call : type.getConstructorCallsFromSelf()) {
                 if (call.getTargetOwner().getName().equals("com.nori.ai.gateway.core.scope.VerifiedSystemScope")) {
-                    assertThat(name).isEqualTo("com.nori.ai.gateway.app.security.ScopeAssembler");
+                    assertThat(name).isIn("com.nori.ai.gateway.app.security.ScopeAssembler","com.nori.ai.gateway.core.scope.VerifiedSystemScope");
                 }
             }
             assertThat(type.getAnnotations().stream().map(a -> a.getRawType().getName()))

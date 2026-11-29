@@ -36,6 +36,23 @@ public final class RuntimeConfigRepository {
             .param("budget",r.budgetHash()).param("protocol",r.relayProtocol()).param("jobs",r.jobs()).param("admission",r.admission()).param("queueWait",r.queueWaitSeconds()).param("lifetime",r.lifetimeSeconds()).param("limits",com.nori.ai.gateway.core.registry.SchemaContracts.JSON.writeValueAsString(r.resourceLimits())).update();
     }
     public Snapshot snapshot(){return read(false);}
+    public record ExecutionRevision(String document,String contentHash,String bundle,String bundleHash){}
+    public String revisionDocument(String revision){return jdbc.sql("SELECT document::text FROM gw.config_revision WHERE revision=:id AND state IN ('PREPARED','ACTIVE')").param("id",revision).query(String.class).single();}
+    public boolean executionReferenced(String revision){return jdbc.sql("""
+        SELECT EXISTS(SELECT 1 FROM gw.runtime_active WHERE revision=:id)
+        OR EXISTS(SELECT 1 FROM gw.job_runtime r JOIN gw.job j ON j.id=r.job_id WHERE r.config_revision=:id AND j.status IN ('QUEUED','RUNNING'))
+        OR EXISTS(SELECT 1 FROM gw.inference_call WHERE config_revision=:id AND held_count=1)
+        """).param("id",revision).query(Boolean.class).single();}
+    public ExecutionRevision executionRevision(String revision){return jdbc.sql("SELECT r.document::text,r.content_sha256,b.payload::text,b.payload_sha256 FROM gw.config_revision r JOIN gw.runtime_execution_bundle b ON b.config_revision=r.revision WHERE r.revision=:id AND r.state IN ('PREPARED','ACTIVE')").param("id",revision).query((rs,n)->new ExecutionRevision(rs.getString(1),rs.getString(2),rs.getString(3),rs.getString(4))).single();}
+    public void prepareExecutionBundle(String revision,String payload,String hash){
+        requireHash(hash);tx.executeWithoutResult(status->{
+            jdbc.sql("SELECT revision FROM gw.config_revision WHERE revision=:id FOR UPDATE").param("id",revision).query(String.class).single();
+            var existing=jdbc.sql("SELECT payload_sha256,payload=CAST(:payload AS jsonb) AS same FROM gw.runtime_execution_bundle WHERE config_revision=:id").param("payload",payload).param("id",revision).query().listOfRows();
+            if(!existing.isEmpty()){if(!hash.equals(existing.getFirst().get("payload_sha256"))||!Boolean.TRUE.equals(existing.getFirst().get("same")))throw new IllegalStateException("같은 revision의 실행 묶음이 다릅니다");return;}
+            if(jdbc.sql("SELECT EXISTS(SELECT 1 FROM gw.job_runtime WHERE config_revision=:id)").param("id",revision).query(Boolean.class).single())throw new IllegalStateException("접수된 revision에 실행 묶음을 새로 결속할 수 없습니다");
+            jdbc.sql("INSERT INTO gw.runtime_execution_bundle(config_revision,payload,payload_sha256) VALUES(:id,CAST(:payload AS jsonb),:hash)").param("id",revision).param("payload",payload).param("hash",hash).update();
+        });
+    }
     private Snapshot read(boolean lock){
         return jdbc.sql("""
             SELECT a.revision,a.version,a.operation_id,o.stage,coalesce(o.version,0),a.admission_open,a.limit_epoch,a.normalization_pending,a.guard_request_id

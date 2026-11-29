@@ -40,17 +40,21 @@ public final class JobTerminalCommitter {
     }
     public boolean commit(String jobId, TerminalSpec requested) {
         if (TransactionSynchronizationManager.isActualTransactionActive()) throw new IllegalStateException("외부 트랜잭션 안에서는 종결할 수 없습니다");
-        return commitAttempt(jobId,requested);
+        return commitAttempt(jobId,requested,null);
     }
-    private boolean commitAttempt(String jobId,TerminalSpec requested) {
+    public boolean commit(com.nori.ai.gateway.core.job.JobExecution execution,TerminalSpec requested) {
+        if(TransactionSynchronizationManager.isActualTransactionActive())throw new IllegalStateException("외부 트랜잭션 안에서는 종결할 수 없습니다");
+        return commitAttempt(execution.jobId(),requested,execution);
+    }
+    private boolean commitAttempt(String jobId,TerminalSpec requested,com.nori.ai.gateway.core.job.JobExecution execution) {
         long[] event = {0};
         boolean won = Boolean.TRUE.equals(new TransactionTemplate(manager).execute(tx -> {
-            var rows = jdbc.sql("SELECT j.owner_system,j.actor_ref,j.conversation_id,j.created_at,j.status,j.cancel_requested_at,j.request_message_id,j.seq,r.job_deadline FROM gw.job j JOIN gw.conversation c ON c.id=j.conversation_id AND c.owner_system=j.owner_system LEFT JOIN gw.job_runtime r ON r.job_id=j.id WHERE j.id=:id AND j.status IN ('QUEUED','RUNNING') AND (:queuedOnly=false OR j.status='QUEUED') FOR UPDATE OF j,c")
+            var rows = jdbc.sql("SELECT j.owner_system,j.actor_ref,j.conversation_id,j.created_at,j.status,j.cancel_requested_at,j.request_message_id,j.seq,r.job_deadline FROM gw.job j JOIN gw.conversation c ON c.id=j.conversation_id AND c.owner_system=j.owner_system LEFT JOIN gw.job_runtime r ON r.job_id=j.id WHERE j.id=:id AND j.status IN ('QUEUED','RUNNING') AND (:queuedOnly=false OR j.status='QUEUED') FOR UPDATE OF j")
                 .param("queuedOnly",requested.terminalCause()==TerminalSpec.Cause.QUEUE_TIMEOUT)
                 .param("id",jobId).query((rs,n) -> new Object[]{rs.getString(1),rs.getString(2),rs.getString(3),rs.getTimestamp(4).toInstant(),rs.getString(5),rs.getTimestamp(6),rs.getString(7),rs.getLong(8),rs.getTimestamp(9)==null?null:rs.getTimestamp(9).toInstant()}).list();
             if (rows.isEmpty()) {
                 // 재종결은 새 이벤트를 만들지 않지만 같은 소유 Job의 스냅샷 내용은 검증합니다.
-                requested.commitData().filter(d->d.snapshot().isPresent()).ifPresent(d->{
+                if(execution==null)requested.commitData().filter(d->d.snapshot().isPresent()).ifPresent(d->{
                     boolean owned=jdbc.sql("SELECT EXISTS(SELECT 1 FROM gw.job j JOIN gw.conversation c ON c.id=j.conversation_id AND c.owner_system=j.owner_system WHERE j.id=:job AND j.actor_ref=:actor AND c.owner_actor_ref=:actor AND j.owner_system=:owner AND j.status NOT IN ('QUEUED','RUNNING'))")
                         .param("job",jobId).param("actor",d.scope().actorRef().value()).param("owner",d.scope().boundSystem().name()).query(Boolean.class).single();
                     if(!owned||!jobId.equals(d.jobId())||!jobId.equals(d.scope().requestId()))throw new IllegalArgumentException("재종결 소유 결속이 다릅니다");
@@ -59,11 +63,28 @@ public final class JobTerminalCommitter {
                 return false;
             }
             var row=rows.getFirst(); Instant policyNow=clock.instant();
+            var runtime=jdbc.sql("SELECT owner_instance,attempt,config_revision,lease_until>clock_timestamp() AS live FROM gw.job_runtime WHERE job_id=:id FOR UPDATE").param("id",jobId).query().listOfRows().stream().findFirst();
+            if(execution!=null){
+                if(runtime.isEmpty()||!"RUNNING".equals(row[4]))return false;
+                var r=runtime.get();
+                if(!execution.instanceId().equals(r.get("owner_instance"))||execution.attempt()!=((Number)r.get("attempt")).longValue()
+                    ||!execution.configRevision().equals(r.get("config_revision"))||execution.jobSeq()!=((Long)row[7]).longValue()||!Boolean.TRUE.equals(r.get("live")))return false;
+            }else if("RUNNING".equals(row[4])){
+                var cause=requested.terminalCause();
+                if(cause==TerminalSpec.Cause.CANCELLED){if(row[5]==null)return false;}
+                else if(cause==TerminalSpec.Cause.JOB_TIMEOUT){if(!policyNow.isAfter(row[8]==null?((Instant)row[3]).plus(lifetime):(Instant)row[8]))return false;}
+                else if(cause==TerminalSpec.Cause.WORKER_INTERRUPTED){if(runtime.isPresent()&&Boolean.TRUE.equals(runtime.get().get("live")))return false;}
+                else if(runtime.isPresent()&&runtime.get().get("owner_instance")!=null)return false;
+            }
+            jdbc.sql("SELECT id FROM gw.conversation WHERE id=:id FOR UPDATE").param("id",row[2]).query(String.class).single();
+            if(requested.terminalCause()==TerminalSpec.Cause.START_GATE_DENIED&&"QUEUED".equals(row[4])&&RuntimeRegistration.current(jdbc,(String)row[0],true))return false;
+            if(requested.terminalCause()==TerminalSpec.Cause.JOB_TIMEOUT&&!policyNow.isAfter(row[8]==null?((Instant)row[3]).plus(lifetime):(Instant)row[8]))return false;
+            if(requested.terminalCause()==TerminalSpec.Cause.CANCELLED&&"RUNNING".equals(row[4])&&row[5]==null)return false;
             // 저장 정밀도로 내리기 전에 정책을 판정하여 180초 직후의 나노초 경계를 보존합니다.
             Instant now=policyNow.truncatedTo(ChronoUnit.MICROS);
             // QUEUED 취소 판단 뒤 디스패치가 먼저 이겼으면 진행 호출을 먼저 종료시킵니다.
-            if(requested.terminalCause()==TerminalSpec.Cause.CANCELLED&&"RUNNING".equals(row[4])&&!runningCallTerminated.test(jobId))return false;
             TerminalSpec spec=requested;
+            if(spec.terminalCause()==TerminalSpec.Cause.WORKER_INTERRUPTED&&row[5]!=null)spec=TerminalSpec.forCause(TerminalSpec.Cause.CANCELLED);
             if(Set.of(TerminalSpec.Cause.NORMAL,TerminalSpec.Cause.START_GATE_DENIED,TerminalSpec.Cause.START_GATE_UNAVAILABLE).contains(spec.terminalCause())){
                 if(row[5]!=null)spec=TerminalSpec.forCause(TerminalSpec.Cause.CANCELLED);
                 else if("RUNNING".equals(row[4])&&policyNow.isAfter(row[8]==null?((Instant)row[3]).plus(lifetime):(Instant)row[8]))spec=TerminalSpec.forCause(TerminalSpec.Cause.JOB_TIMEOUT);
@@ -71,6 +92,14 @@ public final class JobTerminalCommitter {
             var terminal=spec;
             var data=spec.terminalCause()==TerminalSpec.Cause.NORMAL?spec.commitData():Optional.<TerminalSpec.CommitData>empty();
             data.ifPresent(value->validateData(jobId,row,value));
+            // 현재 시도의 자료 쓰기도 RUNNING·lease 검사를 공유합니다. 종결 상태보다 먼저 저장하며 전체가 같은 TX입니다.
+            data.ifPresent(value->{
+                value.snapshot().ifPresent(snapshot->{
+                    if(!snapshot.answer().equals(com.nori.ai.gateway.core.registry.SchemaContracts.JSON.valueToTree(terminal.resultPayload().get("answer"))))throw new IllegalArgumentException("답변과 스냅샷 결속이 다릅니다");
+                    snapshots().save(value.scope(),jobId,snapshot);
+                });
+                storeData(jobId,row,value);
+            });
             int updated=jdbc.sql("""
                 UPDATE gw.job SET status=:status,terminal_at=:now,error_code=:error,result_ref=:result,delegation_id=NULL
                 WHERE id=:id AND status IN ('QUEUED','RUNNING')
@@ -81,13 +110,6 @@ public final class JobTerminalCommitter {
             if (spec.resultStatus()!=null) jdbc.sql("INSERT INTO gw.result(job_id,owner_system,status,error_code,payload,result_source_deps,created_at) VALUES (:id,:owner,:status,:error,CAST(:payload AS jsonb),CAST(:deps AS jsonb),:now)")
                 .param("id",jobId).param("owner",row[0]).param("status",spec.resultStatus().name()).param("error",spec.errorCode()==null?null:spec.errorCode().name())
                 .param("payload",encode(spec.resultPayload())).param("deps",encode(spec.resultSourceDeps())).param("now",Timestamp.from(now)).update();
-            data.ifPresent(value->{
-                value.snapshot().ifPresent(snapshot->{
-                    if(!snapshot.answer().equals(com.nori.ai.gateway.core.registry.SchemaContracts.JSON.valueToTree(terminal.resultPayload().get("answer"))))throw new IllegalArgumentException("답변과 스냅샷 결속이 다릅니다");
-                    snapshots().save(value.scope(),jobId,snapshot);
-                });
-                storeData(jobId,row,value);
-            });
             event[0]=jdbc.sql("INSERT INTO gw.job_event(job_id,owner_system,type,payload,created_at,external_suppressed) VALUES (:id,:owner,:type,CAST(:payload AS jsonb),:now,:suppressed) RETURNING id")
                 .param("id",jobId).param("owner",row[0]).param("type",spec.eventType())
                 .param("payload",encode(eventPayload(jobId,spec))).param("now",Timestamp.from(now)).param("suppressed",spec.externalSuppressed()).query(Long.class).single();

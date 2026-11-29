@@ -44,9 +44,15 @@ public final class HttpSystemQueryAdapter implements SystemQueryPort {
     private final SystemQuerySettings settings;
     private final Clock clock;
     private final ContentSanitizer sanitizer;
+    private final java.util.function.Supplier<HttpClient> clients;
 
+    @org.springframework.beans.factory.annotation.Autowired
     public HttpSystemQueryAdapter(SystemQuerySettings settings, Clock clock, ContentSanitizer sanitizer) {
+        this(settings,clock,sanitizer,()->HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).followRedirects(HttpClient.Redirect.NEVER).version(HttpClient.Version.HTTP_1_1).build());
+    }
+    HttpSystemQueryAdapter(SystemQuerySettings settings,Clock clock,ContentSanitizer sanitizer,java.util.function.Supplier<HttpClient> clients) {
         this.settings = Objects.requireNonNull(settings); this.clock = Objects.requireNonNull(clock); this.sanitizer = Objects.requireNonNull(sanitizer);
+        this.clients=Objects.requireNonNull(clients);
     }
 
     @Override public Response query(Request request) {
@@ -59,6 +65,10 @@ public final class HttpSystemQueryAdapter implements SystemQueryPort {
             return failure(ResultStatus.FAILED,"CONTRACT_INVALID");
         Instant now = clock.instant();
         Duration remaining = request.cancellation().remaining(Duration.ofMillis(request.tool().timeoutMs()));
+        if(request.scope().execution()!=null){
+            Duration delegationLeft=Duration.between(now,request.scope().issuedAt().plusSeconds(180));
+            if(delegationLeft.compareTo(remaining)<0)remaining=delegationLeft;
+        }
         if (remaining.isZero() || remaining.isNegative()) return failure(ResultStatus.TIMEOUT, "TIMEOUT");
         if (!request.scope().perm().containsAll(request.tool().requiredPermission())) return failure(ResultStatus.DENIED, "DELEGATION_DENIED");
         var endpoint = settings.find(request.scope().boundSystem()).orElse(null);
@@ -87,8 +97,8 @@ public final class HttpSystemQueryAdapter implements SystemQueryPort {
         } catch (java.io.IOException unavailable) {com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(HttpSystemQueryAdapter.class.getName()),"HTTP_SYSTEM_QUERY_ADAPTER_FAILED",unavailable,"jobId",request.scope().requestId()); return failure(ResultStatus.SOURCE_UNAVAILABLE,"SOURCE_UNAVAILABLE"); }
         Duration left = Duration.between(clock.instant(),deadline);
         if (left.isNegative() || left.isZero() || request.cancellation().reason().isPresent()) return failure(ResultStatus.TIMEOUT,"TIMEOUT");
-        try (var client = HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).followRedirects(HttpClient.Redirect.NEVER)
-                .version(HttpClient.Version.HTTP_1_1).build()) {
+        var client=clients.get();
+        try {
             var httpRequest = HttpRequest.newBuilder(endpoint.backendUrl().resolve("/internal/ai/v1/query")).timeout(left)
                 .header("Content-Type","application/json").header("Authorization","Bearer " + token)
                 .header("X-Request-Id",request.scope().requestId()).header("X-Actor-Subject",request.scope().sub())
@@ -97,6 +107,8 @@ public final class HttpSystemQueryAdapter implements SystemQueryPort {
             var loggedBody=body.deepCopy();loggedBody.put("delegationId","[MASKED]");
             var loggedHeaders=new LinkedHashMap<>(httpRequest.headers().map());loggedHeaders.replaceAll((name,values)->name.equalsIgnoreCase("X-Delegation-Id")?List.of("[MASKED]"):values);
             body(System.getLogger(getClass().getName()),INFO,"SYSTEM_REQUEST",SchemaContracts.JSON.writeValueAsString(loggedBody),"jobId",request.scope().requestId(),"system",request.scope().boundSystem(),"method",httpRequest.method(),"url",httpRequest.uri(),"headers",headers(loggedHeaders));
+            Duration sendRemaining=request.cancellation().remaining(Duration.between(clock.instant(),deadline));
+            if(sendRemaining.isZero()||sendRemaining.isNegative())return failure(ResultStatus.TIMEOUT,"TIMEOUT");
             var future = client.sendAsync(httpRequest, info -> new BoundedBody());
             var inFlight = new CancellationToken.InFlightCall() {
                 @Override public void abort() { future.cancel(true); client.shutdownNow(); }
@@ -104,7 +116,7 @@ public final class HttpSystemQueryAdapter implements SystemQueryPort {
             };
             request.cancellation().register(inFlight);
             try {
-                var response = future.get(left.toNanos(),TimeUnit.NANOSECONDS);
+                var response = future.get(sendRemaining.toNanos(),TimeUnit.NANOSECONDS);
                 body(System.getLogger(getClass().getName()),response.statusCode()>=200&&response.statusCode()<300?INFO:WARNING,"SYSTEM_RESPONSE",new String(response.body(),StandardCharsets.UTF_8),"jobId",request.scope().requestId(),"system",request.scope().boundSystem(),"url",httpRequest.uri(),"status",response.statusCode(),"contentType",response.headers().firstValue("Content-Type").orElse(null),"durationMs",(System.nanoTime()-logStarted)/1_000_000);
                 if (request.cancellation().reason().isPresent() || !clock.instant().isBefore(deadline)) return failure(ResultStatus.TIMEOUT,"TIMEOUT");
                 try {
@@ -117,6 +129,7 @@ public final class HttpSystemQueryAdapter implements SystemQueryPort {
             } catch (TimeoutException timeout) {com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(HttpSystemQueryAdapter.class.getName()),"HTTP_SYSTEM_QUERY_ADAPTER_FAILED",timeout,"jobId",request.scope().requestId());
                 inFlight.abort(); return failure(ResultStatus.TIMEOUT,"TIMEOUT");
             } catch (ExecutionException failed) {com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(HttpSystemQueryAdapter.class.getName()),"HTTP_SYSTEM_QUERY_ADAPTER_FAILED",failed,"jobId",request.scope().requestId());
+                if(request.cancellation().reason().isPresent())return failure(ResultStatus.TIMEOUT,"TIMEOUT");
                 Throwable cause = failed.getCause();
                 if (cause instanceof BodyLimit) return failure(ResultStatus.FAILED,"CONTRACT_INVALID");
                 if (cause instanceof HttpTimeoutException) return failure(ResultStatus.TIMEOUT,"TIMEOUT");
@@ -125,15 +138,16 @@ public final class HttpSystemQueryAdapter implements SystemQueryPort {
                 inFlight.abort(); Thread.currentThread().interrupt(); return failure(ResultStatus.TIMEOUT,"TIMEOUT");
             } catch (CancellationException cancelled) {com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(HttpSystemQueryAdapter.class.getName()),"HTTP_SYSTEM_QUERY_ADAPTER_FAILED",cancelled,"jobId",request.scope().requestId()); return failure(ResultStatus.TIMEOUT,"TIMEOUT"); }
             finally {
+                future.cancel(true);
                 client.shutdownNow();
-                // 실제 transport 종료를 확인할 때까지 token의 in-flight 등록을 보존합니다.
+                // 로컬 future를 취소하고 종료 관측은 한 번만 기다립니다. 원격 handler의 종료를 뜻하지 않습니다.
                 boolean interrupted = Thread.interrupted();
-                for (;;) try { if (client.awaitTermination(Duration.ofSeconds(1))) break; }
-                    catch (InterruptedException again) {com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(HttpSystemQueryAdapter.class.getName()),"HTTP_SYSTEM_QUERY_ADAPTER_FAILED",again,"jobId",request.scope().requestId()); interrupted = true; }
-                request.cancellation().completed(inFlight);
-                if (interrupted) Thread.currentThread().interrupt();
+                try { if(!client.awaitTermination(Duration.ofSeconds(1)))event(System.getLogger(getClass().getName()),WARNING,"SYSTEM_LOCAL_CLOSE_PENDING","jobId",request.scope().requestId()); }
+                catch (InterruptedException again) {com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(HttpSystemQueryAdapter.class.getName()),"HTTP_SYSTEM_QUERY_ADAPTER_FAILED",again,"jobId",request.scope().requestId());interrupted=true;}
+                finally {request.cancellation().completed(inFlight);if(interrupted)Thread.currentThread().interrupt();}
             }
         } catch (RuntimeException invalid) {com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(HttpSystemQueryAdapter.class.getName()),"HTTP_SYSTEM_QUERY_ADAPTER_FAILED",invalid,"jobId",request.scope().requestId()); return failure(ResultStatus.SOURCE_UNAVAILABLE,"SOURCE_UNAVAILABLE"); }
+        finally {client.shutdownNow();}
     }
 
     private Response decode(Request request, int http, JsonNode node) {

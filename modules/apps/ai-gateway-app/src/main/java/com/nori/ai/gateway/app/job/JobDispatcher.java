@@ -26,37 +26,45 @@ public final class JobDispatcher implements AutoCloseable {
     private final SlotLedger slots;
     private final Optional<PausePointRegistry> pauses;
     private final JobEventPublisher publisher;
+    private final WorkerLeaseManager leases;
+    private final int batch;
+    private final long pollMillis;
+    private final JobQueueNotifications notifications;
+    private final boolean listenEnabled;
+    private final java.util.concurrent.atomic.AtomicBoolean wakePending=new java.util.concurrent.atomic.AtomicBoolean();
+    private final java.util.concurrent.atomic.AtomicBoolean notifyPending=new java.util.concurrent.atomic.AtomicBoolean();
     private volatile boolean started;
     private volatile Throwable failure;
     public JobDispatcher(TransactionTemplate transactions,QueueMaintenanceRepository control,QueueJobRepository queue,JobWorker worker,
-            InferenceReadiness inference,ReadinessGate gate,CapacityProfile capacity,Clock clock,SlotLedger slots,Optional<PausePointRegistry> pauses,JobEventPublisher publisher){
+            InferenceReadiness inference,ReadinessGate gate,CapacityProfile capacity,Clock clock,SlotLedger slots,Optional<PausePointRegistry> pauses,JobEventPublisher publisher,WorkerLeaseManager leases,int poolSize,int replicas,JobQueueNotifications notifications){
         this.transactions=transactions;this.control=control;this.queue=queue;this.worker=worker;this.inference=inference;this.gate=gate;
         this.capacity=capacity;this.clock=clock;this.slots=slots;this.pauses=pauses;this.publisher=publisher;
+        this.leases=leases;this.notifications=notifications;if(poolSize<1)throw new IllegalArgumentException("DB 연결 예산이 잘못되었습니다");this.listenEnabled=poolSize>1;this.batch=Math.max(1,Math.min(256,Math.multiplyExact(Math.max(1,poolSize-1),16)));
+        this.pollMillis=Math.max(100,Math.min(1000,1000L*replicas/Math.max(1,capacity.maxRunningJobs())));
     }
-    @EventListener public void start(ReadinessGate.RecoveryCompleted event){if(!started){started=true;scheduler.scheduleWithFixedDelay(this::dispatchSafely,0,250,TimeUnit.MILLISECONDS);}}
-    @EventListener public void wake(JobAdmissionService.AdmissionCommitted event){if(started)scheduler.execute(com.nori.ai.gateway.app.observability.LogContext.capture(()->{publisher.publishQueued(event.jobId());dispatchSafely();}));}
-    @EventListener public void finished(JobEventPublisher.TerminalCommitted event){slots.release(event.jobId());if(started)scheduler.execute(com.nori.ai.gateway.app.observability.LogContext.capture(this::dispatchSafely));}
-    private void dispatchSafely(){try{dispatch();}catch(RuntimeException failed){com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(JobDispatcher.class.getName()),System.Logger.Level.ERROR,"JOB_DISPATCHER_FAILED",failed);failure=failed;gate.down();}}
+    @EventListener public void start(ReadinessGate.RecoveryCompleted event){if(!started){started=true;if(listenEnabled)notifications.start(this::wakeHint);scheduler.scheduleWithFixedDelay(this::dispatchSafely,ThreadLocalRandom.current().nextLong(pollMillis),pollMillis,TimeUnit.MILLISECONDS);}}
+    public void wakeHint(){if(started&&wakePending.compareAndSet(false,true))scheduler.execute(()->{wakePending.set(false);dispatchSafely();});}
+    // afterCommit의 원래 연결이 정리되기 전에 추가 연결을 기다리지 않습니다. 기존 scheduler가 hint를 합쳐 전송합니다.
+    @EventListener public void wake(JobAdmissionService.AdmissionCommitted event){notifyPending.set(true);wakeHint();}
+    @EventListener public void finished(JobEventPublisher.TerminalCommitted event){notifyPending.set(true);wakeHint();}
+    private void dispatchSafely(){
+        if(notifyPending.getAndSet(false))try{queue.notifyReady();}catch(RuntimeException failed){com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(JobDispatcher.class.getName()),System.Logger.Level.WARNING,"JOB_WAKE_HINT_FAILED",failed);}
+        try{dispatch();}catch(RuntimeException failed){com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(JobDispatcher.class.getName()),System.Logger.Level.ERROR,"JOB_DISPATCHER_FAILED",failed);failure=failed;gate.down();}}
     private void dispatch(){
         if(!gate.ready()||!inference.ready()||pauses.map(p->p.held(PausePointRegistry.Point.DISPATCH_HOLD)).orElse(false))return;
-        var selected=transactions.execute(tx->{
-            control.lockControl();
-            if(!gate.ready()||queue.count("RUNNING")>=capacity.maxRunningJobs()||!inference.ready())return Optional.<JobScopeRecord>empty();
-            var job=queue.nextQueued();
-            if(job.isPresent()&&clock.instant().isAfter(job.get().queueDeadline(capacity.queueWaitLimit())))return Optional.<JobScopeRecord>empty();
-            if(job.isPresent()&&!queue.start(job.get().jobId(),clock.instant()))return Optional.<JobScopeRecord>empty();return job;
-        });
-        if(selected!=null)selected.ifPresent(job->{
+        transactions.executeWithoutResult(tx->queue.normalize(batch));
+        var selected=transactions.execute(tx->queue.claimBatch(leases.instanceId(),WorkerLeaseManager.LEASE,clock.instant(),batch));
+        if(selected!=null)selected.forEach(job->{
             try(var logContext=com.nori.ai.gateway.app.observability.LogContext.open(org.slf4j.MDC.getCopyOfContextMap())) {
             if(!job.jobId().equals(org.slf4j.MDC.get("jobId"))){org.slf4j.MDC.remove("requestId");org.slf4j.MDC.remove("traceId");}
             org.slf4j.MDC.put("jobId",job.jobId());org.slf4j.MDC.put("ownerSystem",job.ownerSystem().name());org.slf4j.MDC.put("conversationId",job.conversationId());
             com.nori.ai.gateway.core.logging.DiagnosticLog.event(System.getLogger(getClass().getName()),System.Logger.Level.INFO,"JOB_DISPATCHED","jobId",job.jobId(),"waitMs",java.time.Duration.between(job.createdAt(),clock.instant()).toMillis(),"running",slots.activeCount()+1);
             publisher.publishQueued(job.jobId());publisher.publishStarted(job.jobId());
-            var token=slots.claim(job.jobId());token.deadline(job.jobDeadline(capacity.jobLifetimeLimit()),clock);workers.execute(com.nori.ai.gateway.app.observability.LogContext.capture(()->worker.run(job,token)));
+            var token=slots.claim(job.jobId());token.deadline(job.jobDeadline(capacity.jobLifetimeLimit()).plusNanos(1),clock);leases.bind(job.execution(),token);workers.execute(com.nori.ai.gateway.app.observability.LogContext.capture(()->worker.run(job,token)));
             }
         });
     }
     public boolean started(){return started;}
     public Optional<Throwable> failure(){return Optional.ofNullable(failure);}
-    @Override public void close(){started=false;scheduler.shutdownNow();workers.shutdownNow();}
+    @Override public void close(){started=false;notifications.close();scheduler.shutdownNow();leases.close();workers.shutdownNow();}
 }

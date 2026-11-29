@@ -25,15 +25,25 @@ public final class JobWorker {
     private final SlotLedger slots;
     private final com.nori.ai.gateway.core.port.JobRequestInputReader inputs;
     private final Optional<com.nori.ai.gateway.core.llm.ClassificationService> classifier;
+    private final com.nori.ai.gateway.app.config.RuntimeConfigRegistry configs;
     public JobWorker(JobDelegationReader delegations,ScopeAssembler scopes,
             GatewaySystemsProperties systems,WorkflowExecutor workflow,JobTerminalCommitter terminal,JobRepository jobs,
             InferenceModeProperties inference,Optional<StructuredClassificationHook> classification,Optional<PausePointRegistry> pauses,Optional<FaultInjector> faults,SlotLedger slots,com.nori.ai.gateway.core.port.JobRequestInputReader inputs,
             Optional<com.nori.ai.gateway.core.llm.ClassificationService> classifier){
+        this(delegations,scopes,systems,workflow,terminal,jobs,inference,classification,pauses,faults,slots,inputs,classifier,null);
+    }
+    public JobWorker(JobDelegationReader delegations,ScopeAssembler scopes,GatewaySystemsProperties systems,WorkflowExecutor workflow,JobTerminalCommitter terminal,JobRepository jobs,InferenceModeProperties inference,Optional<StructuredClassificationHook> classification,Optional<PausePointRegistry> pauses,Optional<FaultInjector> faults,SlotLedger slots,com.nori.ai.gateway.core.port.JobRequestInputReader inputs,Optional<com.nori.ai.gateway.core.llm.ClassificationService> classifier,com.nori.ai.gateway.app.config.RuntimeConfigRegistry configs){
         this.delegations=delegations;this.scopes=scopes;this.systems=systems;this.workflow=workflow;
         this.terminal=terminal;this.jobs=jobs;this.inference=inference;this.classification=classification;this.pauses=pauses;this.faults=faults;this.slots=slots;this.inputs=inputs;this.classifier=classifier;
+        this.configs=configs;
     }
     public void run(JobScopeRecord job,CancellationToken token){
-        try(var logContext=com.nori.ai.gateway.app.observability.LogContext.open(org.slf4j.MDC.getCopyOfContextMap())) {
+        try(var logContext=com.nori.ai.gateway.app.observability.LogContext.open(org.slf4j.MDC.getCopyOfContextMap());
+                var handle=job.execution()==null?null:configs.acquire(job.execution())) {
+        var activeSystems=handle==null?systems:handle.bundle().systems();
+        var activeWorkflow=handle==null?workflow:handle.bundle().workflow();
+        var activeClassifier=handle==null?classifier:handle.bundle().classifier();
+        var activeMode=handle==null?inference.mode():handle.bundle().mode();
         org.slf4j.MDC.put("jobId",job.jobId());org.slf4j.MDC.put("conversationId",job.conversationId());
         long logStarted=System.nanoTime();
         token.attachWorker(Thread.currentThread());TerminalSpec result;
@@ -41,13 +51,13 @@ public final class JobWorker {
             String delegation=delegations.forWorker(job.jobId()).orElse(null);
 
             var scope=scopes.forWorker(job);org.slf4j.MDC.put("ownerSystem",scope.boundSystem().name());
-            com.nori.ai.gateway.core.logging.DiagnosticLog.event(System.getLogger(getClass().getName()),System.Logger.Level.INFO,"JOB_STARTED","jobId",job.jobId(),"mode",inference.mode(),"system",scope.boundSystem());
+            com.nori.ai.gateway.core.logging.DiagnosticLog.event(System.getLogger(getClass().getName()),System.Logger.Level.INFO,"JOB_STARTED","jobId",job.jobId(),"mode",activeMode,"system",scope.boundSystem());
             var persisted=jobs.find(scope,job.jobId());
             if(persisted.isEmpty())return;
             if(persisted.get().cancelRequestedAt()!=null)token.signal(CancellationToken.Reason.CANCELLED);
             if(token.reason().isPresent())result=cancelled(token);
             else{
-                if(!systems.systems().containsKey(scope.boundSystem().name())||delegation==null)result=TerminalSpec.forCause(TerminalSpec.Cause.START_GATE_DENIED);
+                if(!activeSystems.systems().containsKey(scope.boundSystem().name())||delegation==null)result=TerminalSpec.forCause(TerminalSpec.Cause.START_GATE_DENIED);
                 else{
                     if(token.reason().isPresent()){result=cancelled(token);}
                     else{
@@ -63,12 +73,12 @@ public final class JobWorker {
                     });
 
                     if(token.reason().isPresent())throw new InterruptedException();
-                    if(inference.mode()==InferenceMode.ENABLED){
+                    if(activeMode==InferenceMode.ENABLED){
                         // 분류는 JobContext 에 결속할 바로 그 접수 입력(maskedQuestion·요청 Context)만 받는다.
-                        var classifiedOutcome=classifier.orElseThrow(()->new IllegalStateException("분류 구현이 없습니다")).classify(new com.nori.ai.gateway.core.llm.ClassificationService.Request(scope,job.conversationId(),job.jobId(),token,input));
+                        var classifiedOutcome=activeClassifier.orElseThrow(()->new IllegalStateException("분류 구현이 없습니다")).classify(new com.nori.ai.gateway.core.llm.ClassificationService.Request(scope,job.conversationId(),job.jobId(),token,input));
                         com.nori.ai.gateway.core.logging.DiagnosticLog.body(System.getLogger(getClass().getName()),System.Logger.Level.INFO,"JOB_CLASSIFIED",com.nori.ai.gateway.core.registry.SchemaContracts.JSON.writeValueAsString(classifiedOutcome),"jobId",job.jobId());
                         result=switch(classifiedOutcome){
-                            case com.nori.ai.gateway.core.llm.ClassificationService.Classified classified->workflow.execute(new JobContext(job.jobId(),job.conversationId(),scope,delegation,token,inference.mode(),classified.classification().jobClassification(),input));
+                            case com.nori.ai.gateway.core.llm.ClassificationService.Classified classified->activeWorkflow.execute(new JobContext(job.jobId(),job.conversationId(),scope,delegation,token,activeMode,classified.classification().jobClassification(),input));
                             case com.nori.ai.gateway.core.llm.ClassificationService.Rejected rejected->TerminalSpec.outcome(JobStatus.FAILED,ResultStatus.FAILED,rejected.code(),Map.of("clarification",new Clarification(rejected.code(),rejected.fields())));
                             case com.nori.ai.gateway.core.llm.ClassificationService.Unavailable unavailable->TerminalSpec.outcome(JobStatus.FAILED,ResultStatus.FAILED,ErrorCode.LLM_UNAVAILABLE,Map.of());
                             case com.nori.ai.gateway.core.llm.ClassificationService.BudgetExceeded exceeded->TerminalSpec.outcome(JobStatus.FAILED,ResultStatus.FAILED,ErrorCode.INPUT_BUDGET_EXCEEDED,Map.of());
@@ -76,29 +86,33 @@ public final class JobWorker {
                     }else{
                         Map<String,Object> classified=classification.orElseThrow(()->new IllegalStateException("분류 구현이 없습니다")).classify(job.jobId(),input);
                         com.nori.ai.gateway.core.logging.DiagnosticLog.body(System.getLogger(getClass().getName()),System.Logger.Level.INFO,"JOB_CLASSIFIED",com.nori.ai.gateway.core.registry.SchemaContracts.JSON.writeValueAsString(classified),"jobId",job.jobId());
-                        result=workflow.execute(new JobContext(job.jobId(),job.conversationId(),scope,delegation,token,inference.mode(),classified,input));
+                        result=activeWorkflow.execute(new JobContext(job.jobId(),job.conversationId(),scope,delegation,token,activeMode,classified,input));
                     }
                     }
                 }
             }
         }catch(InterruptedException interrupted){com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(JobWorker.class.getName()),"JOB_WORKER_FAILED",interrupted);
-            if(token.reason().isEmpty())token.signal(CancellationToken.Reason.CANCELLED);
+            if(token.reason().isEmpty())token.signal(CancellationToken.Reason.OWNER_LOST);
             result=cancelled(token);
         }catch(Exception failure){com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(JobWorker.class.getName()),System.Logger.Level.ERROR,"JOB_WORKER_FAILED",failure);
             result=token.reason().isPresent()?cancelled(token):TerminalSpec.outcome(JobStatus.FAILED,ResultStatus.FAILED,ErrorCode.CONTRACT_INVALID,Map.of());
         }
-        // interrupt 응답과 전송 계층 종료는 다르므로 실제 호출 종료를 끝까지 확인합니다.
-        boolean interrupted=false;
-        for(;;){try{Thread.interrupted();token.awaitTermination(Duration.ofSeconds(10));break;}catch(InterruptedException retry){com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(JobWorker.class.getName()),"JOB_WORKER_FAILED",retry);interrupted=true;}}
+        // Job 종결은 호출 종료의 무한 대기를 전제로 하지 않습니다. 불명 추론 점유는 별도 영속 call 수명입니다.
+        boolean interrupted=Thread.interrupted();
         slots.markTerminated(job.jobId());
         // 종료 표지 뒤에는 외부 신호가 차단되므로 직전 신호의 interrupt를 종결 tx 전에 소비합니다.
         interrupted|=Thread.interrupted();
         if(token.reason().isPresent())result=cancelled(token);
-        terminal.commit(job.jobId(),result);
+        if(job.execution()==null)terminal.commit(job.jobId(),result);else terminal.commit(job.execution(),result);
         com.nori.ai.gateway.core.logging.DiagnosticLog.event(System.getLogger(getClass().getName()),token.reason().isPresent()?System.Logger.Level.WARNING:System.Logger.Level.INFO,"JOB_TERMINATED","jobId",job.jobId(),"jobStatus",result.jobStatus(),"resultStatus",result.resultStatus(),"errorCode",result.errorCode(),"durationMs",(System.nanoTime()-logStarted)/1_000_000);
         if(interrupted)Thread.currentThread().interrupt();
-        }
+        } catch(RuntimeException failure){
+            com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(getClass().getName()),System.Logger.Level.ERROR,"JOB_RUNTIME_BINDING_FAILED",failure);
+            Thread.interrupted();
+            var failed=TerminalSpec.outcome(JobStatus.FAILED,ResultStatus.FAILED,ErrorCode.CONTRACT_INVALID,Map.of());
+            if(job.execution()!=null)terminal.commit(job.execution(),failed);else terminal.commit(job.jobId(),failed);
+        } finally { slots.release(job.jobId()); }
     }
     private TerminalSpec cancelled(CancellationToken token){return TerminalSpec.forCause(switch(token.reason().orElse(CancellationToken.Reason.CANCELLED)){
-        case TIMEOUT->TerminalSpec.Cause.JOB_TIMEOUT;case CANCELLED->TerminalSpec.Cause.CANCELLED;});}
+        case TIMEOUT->TerminalSpec.Cause.JOB_TIMEOUT;case CANCELLED->TerminalSpec.Cause.CANCELLED;case OWNER_LOST->TerminalSpec.Cause.WORKER_INTERRUPTED;});}
 }

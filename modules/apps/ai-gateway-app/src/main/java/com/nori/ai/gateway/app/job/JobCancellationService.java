@@ -17,6 +17,7 @@ public final class JobCancellationService {
             if(terminal.commit(jobId,TerminalSpec.forCause(TerminalSpec.Cause.CANCELLED)))return true;
         }
         if(!jobs.requestCancel(scope,jobId,"CANCELLED"))return false;
-        slots.signalIfActive(jobId,CancellationToken.Reason.CANCELLED);return true;
+        slots.signalIfActive(jobId,CancellationToken.Reason.CANCELLED);
+        terminal.commit(jobId,TerminalSpec.forCause(TerminalSpec.Cause.CANCELLED));return true;
     }
 }

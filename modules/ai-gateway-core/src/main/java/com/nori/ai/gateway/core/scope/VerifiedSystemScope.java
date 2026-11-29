@@ -5,7 +5,11 @@ import java.util.Objects;
 import java.util.Set;
 
 public record VerifiedSystemScope(OwnerSystem boundSystem, String authenticatedServiceRef, ActorRef actorRef,
-        String sub, Set<String> perm, String pdg, Instant issuedAt, Instant expiresAt, String requestId) {
+        String sub, Set<String> perm, String pdg, Instant issuedAt, Instant expiresAt, String requestId,
+        com.nori.ai.gateway.core.job.JobExecution execution) {
+    public VerifiedSystemScope(OwnerSystem system,String service,ActorRef actor,String sub,Set<String> perm,String pdg,Instant issued,Instant expires,String request) {
+        this(system,service,actor,sub,perm,pdg,issued,expires,request,null);
+    }
     public VerifiedSystemScope {
         Objects.requireNonNull(boundSystem, "소유 시스템이 필요합니다");
         Objects.requireNonNull(actorRef, "사용자 참조가 필요합니다");
@@ -16,6 +20,7 @@ public record VerifiedSystemScope(OwnerSystem boundSystem, String authenticatedS
         // 기존 생성자 계약을 유지하되 서명된 sub와 실행 사용자 참조가 갈라지지 않게 합니다.
         if (!actorRef.value().equals(sub)) throw new IllegalArgumentException("사용자 참조와 인증 주체가 일치하지 않습니다");
         if (issuedAt == null || expiresAt == null || !issuedAt.isBefore(expiresAt)) throw new IllegalArgumentException("인증 유효 기간이 잘못되었습니다");
+        if(execution!=null&&!requestId.equals(execution.jobId()))throw new IllegalArgumentException("작업 담당 범위가 다릅니다");
     }
     public void requireOwner(OwnerSystem owner) {
         if (!java.util.Objects.equals(owner,boundSystem)) throw new IllegalArgumentException("소유 시스템이 일치하지 않습니다");

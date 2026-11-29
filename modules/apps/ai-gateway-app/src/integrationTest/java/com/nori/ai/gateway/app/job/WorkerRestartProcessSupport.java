@@ -37,7 +37,13 @@ abstract class WorkerRestartProcessSupport extends StackContextSupport {
         p.putAll(Map.of("ai.gateway.test-hooks.enabled","true","ai.gateway.test-hooks.token-sha256-file",securityDirectory.resolve("hook.sha256").toString(),"ai.gateway.test-hooks.clock.mode","FROZEN","ai.gateway.test-hooks.clock.initial",at.toString()));
         p.putAll(Map.of("spring.kafka.bootstrap-servers","127.0.0.1:1","spring.kafka.listener.auto-startup","false","nori.storage.s3.enabled","true","nori.storage.s3.endpoint","http://127.0.0.1:1","nori.storage.s3.bucket","p09-fixture","nori.storage.s3.access-key","p09-dummy","nori.storage.s3.secret-key","p09-dummy","nori.storage.s3.region","us-east-1"));return p;
     }
-    protected Map<String,Object> launch(Instant at)throws Exception{harness.launch(state,properties(at),null);return harness.awaitReady(state);}
+    protected Map<String,Object> launch(Instant at)throws Exception{
+        expireStoppedOwner();harness.launch(state,properties(at),null);return harness.awaitReady(state);
+    }
+    protected void expireStoppedOwner(){
+        // 자식이 실제 종료된 뒤에만 격리 fixture의 DB lease 만료를 유발합니다. Job Clock 이동으로 lease를 만료시키지 않습니다.
+        if(!harness.alive())jdbc.sql("UPDATE gw.job_runtime r SET lease_until=clock_timestamp()-interval '1 second' FROM gw.job j WHERE j.id=r.job_id AND j.status='RUNNING' AND r.owner_instance IS NOT NULL").update();
+    }
     protected HttpResponse<String> hook(String path,Object body)throws Exception{return send(path,"POST",json.writeValueAsString(body),null,null,true);}
     protected void arm(String key,String halt,List<String> pause)throws Exception{
         var scenario=new HashMap<String,Object>(Map.of("taskType","GENERAL_QUERY","pauseAt",pause));if(halt!=null)scenario.put("haltAt",halt);

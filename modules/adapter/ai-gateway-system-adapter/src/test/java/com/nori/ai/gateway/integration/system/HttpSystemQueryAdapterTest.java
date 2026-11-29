@@ -170,4 +170,24 @@ class HttpSystemQueryAdapterTest {
             } finally {release.countDown();peer.get(5,java.util.concurrent.TimeUnit.SECONDS);}
         }
     }
+    @Test void repeatedCancellationsReleaseLocalClientsBeforeTheRemoteHandlersEnd()throws Exception {
+        var entered=new java.util.concurrent.CountDownLatch(3);var release=new java.util.concurrent.CountDownLatch(1);var ended=new AtomicInteger();
+        var remote=HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(),0),0);
+        try(var handlers=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();var workers=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()){
+            remote.setExecutor(handlers);remote.createContext("/internal/ai/v1/query",exchange->{try{exchange.getRequestBody().readAllBytes();entered.countDown();release.await();}catch(InterruptedException interrupted){Thread.currentThread().interrupt();}finally{ended.incrementAndGet();exchange.close();}});remote.start();
+            Path tokenFile=temp.resolve("cancel-token");Files.writeString(tokenFile,"local-gateway-token");var clients=new java.util.concurrent.CopyOnWriteArrayList<java.net.http.HttpClient>();
+            var adapter=new HttpSystemQueryAdapter(new SystemQuerySettings(Map.of(OwnerSystem.valueOf("NEW"),new SystemQuerySettings.Endpoint(URI.create("http://localhost:"+remote.getAddress().getPort()),tokenFile))),CLOCK,new ContentSanitizer(),()->{var client=java.net.http.HttpClient.newBuilder().version(java.net.http.HttpClient.Version.HTTP_1_1).build();clients.add(client);return client;});
+            var tokens=new ArrayList<CancellationToken>();var results=new ArrayList<java.util.concurrent.Future<SystemQueryPort.Response>>();
+            try{for(int i=0;i<3;i++){var token=new CancellationToken();tokens.add(token);results.add(workers.submit(()->adapter.query(request("{}","{\"type\":\"object\"}",10000,token))));}
+                assertThat(entered.await(5,java.util.concurrent.TimeUnit.SECONDS)).isTrue();tokens.forEach(token->token.signal(CancellationToken.Reason.CANCELLED));
+                for(var result:results)assertThat(result.get(3,java.util.concurrent.TimeUnit.SECONDS).status()).isEqualTo(ResultStatus.TIMEOUT);
+                assertThat(clients).hasSize(3);for(var client:clients)assertThat(client.awaitTermination(Duration.ofSeconds(2))).isTrue();
+                for(var token:tokens)token.awaitTermination(Duration.ofMillis(10));assertThat(ended).hasValue(0);
+            }finally{release.countDown();remote.stop(0);}
+        }
+    }
+    @Test void lostOwnerAfterLocalPreparationIsCheckedAgainBeforeTheActualSend()throws Exception{
+        var token=new CancellationToken();var checks=new AtomicInteger();token.ownership(()->{if(checks.incrementAndGet()==2){token.signal(CancellationToken.Reason.OWNER_LOST);throw new IllegalStateException("격리 실행권 유실");}});
+        adapter().query(request("{}","{\"type\":\"object\"}",10000,token));assertThat(checks).hasValue(2);assertThat(token.reason()).contains(CancellationToken.Reason.OWNER_LOST);assertThat(calls).hasValue(0);
+    }
 }

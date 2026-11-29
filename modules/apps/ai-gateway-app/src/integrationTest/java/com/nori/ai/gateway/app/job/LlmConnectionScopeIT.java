@@ -18,7 +18,7 @@ class LlmConnectionScopeIT extends LlmStubSupport {
         calls().responder = request -> reply(request, connectionStatus, snapshotStatus);
     }
 
-    StandardSystemStub.Reply reply(StandardSystemStub.Request request, String connectionStatus, String snapshotStatus) {
+    static StandardSystemStub.Reply reply(StandardSystemStub.Request request, String connectionStatus, String snapshotStatus) {
             String tool = request.body().path("toolId").asString();
             String eqp = request.body().path("arguments").path("eqp").asString();
             String status = tool.equals(SNAPSHOT) ? snapshotStatus : connectionStatus;
@@ -59,6 +59,9 @@ class LlmConnectionScopeIT extends LlmStubSupport {
         assertThat(result(next.jobId())).containsEntry("status", "SUCCESS");
         var payload = payload(next.jobId());
         assertThat(payload.path("answer").path("kind").asString()).isEqualTo("ANSWER");
+        assertThat(payload.path("answer").path("text").asString()).isEqualTo(OBSERVED+"[1]");
+        assertThat(payload.path("coverage").get(0).path("requirement").path("completion").asString()).isIn("UNANSWERED","UNVERIFIED","PARTIAL");
+        assertThat(payload.path("coverage").get(0).path("requirement").path("reasons")).isNotEmpty();
         assertThat(payload.path("missingFields")).isEmpty();
         assertThat(payload.path("toolSummary").get(0).path("status").asString()).isEqualTo("SUCCESS");
         assertThat(payload.path("evidence")).isNotEmpty();
@@ -77,6 +80,8 @@ class LlmConnectionScopeIT extends LlmStubSupport {
             assertThat(calls().requests).singleElement().satisfies(request -> assertThat(request.body().path("toolId").asString()).isEqualTo(SNAPSHOT));
             assertThat(payload(job.jobId()).path("toolSummary").get(0).path("missingFields").toString()).contains("currentLot");
             assertThat(payload(job.jobId()).path("toolSummary").get(0).path("status").asString()).isEqualTo("PARTIAL");
+            assertThat(payload(job.jobId()).path("answer").path("kind").asString()).isEqualTo("PARTIAL");
+            assertThat(payload(job.jobId()).path("answer").path("text").asString()).contains("일부 자료를 확인할 수 없습니다.");
         }
     }
 
@@ -90,6 +95,7 @@ class LlmConnectionScopeIT extends LlmStubSupport {
         assertThat(result(job.jobId())).containsEntry("status", "SUCCESS");
         assertThat(payload(job.jobId()).path("answer").path("kind").asString()).isEqualTo("PARTIAL");
         assertThat(payload(job.jobId()).path("answer").path("text").asString()).doesNotContain("987654321");
+        assertThat(payload(job.jobId()).path("answer").path("text").asString()).isEqualTo(OBSERVED+"[1]");
     }
 
     @Test void multipleEquipmentKeepsEachReadAndItsSourceFailure() throws Exception {
@@ -127,6 +133,11 @@ class LlmConnectionScopeIT extends LlmStubSupport {
             assertThat(payload(job.jobId()).path("toolSummary").get(0).path("status").asString()).isEqualTo(status);
             assertThat(calls().requests).hasSize(1);
             assertThat(scripts().scriptedCalls(job.jobId(), CallType.COMPOSER)).isZero();
+            if(status.equals("EMPTY")) {
+                assertThat(result(job.jobId())).containsEntry("status","EMPTY");
+                assertThat(payload(job.jobId()).path("answer").path("kind").asString()).isEqualTo("ANSWER");
+                assertThat(payload(job.jobId()).path("answer").path("text").asString()).contains("결과는 0건입니다.").doesNotContain("확인하지 못한 요구");
+            }
         }
     }
 }

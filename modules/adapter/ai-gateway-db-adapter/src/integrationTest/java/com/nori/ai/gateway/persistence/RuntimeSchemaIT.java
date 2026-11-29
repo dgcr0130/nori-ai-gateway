@@ -22,7 +22,7 @@ class RuntimeSchemaIT extends PgIntegrationSupport {
         Harness(PgTestDatabase db){var ds=new DriverManagerDataSource(db.jdbcUrl(),db.user(),db.passwordFor(db.user()));jdbc=JdbcClient.create(ds);tx=new TransactionTemplate(new JdbcTransactionManager(ds));config=new RuntimeConfigRepository(jdbc,tx);reservations=new RuntimeReservationRepository(jdbc);queue=new QueueJobRepository(jdbc);}
         long value(String sql){return jdbc.sql(sql).query(Long.class).single();}
         void prepare(String id,long n,long q){prepare(id,n,q,60,180);}
-        void prepare(String id,long n,long q,long wait,long ttl){config.prepare(new RuntimeConfigRepository.Revision(id,HASH,"{}","project","pipeline","job","commit",HASH,RELAY,HASH,HASH,"fixture-v2",n,n+q,wait,ttl));}
+        void prepare(String id,long n,long q,long wait,long ttl){config.prepare(new RuntimeConfigRepository.Revision(id,HASH,"{\"systems\":{\"TC\":{}}}","project","pipeline","job","commit",HASH,RELAY,HASH,HASH,"fixture-v2",n,n+q,wait,ttl));}
         RuntimeConfigRepository.Ack ack(String request,long version,String revision){return new RuntimeConfigRepository.Ack(request,version,revision,RELAY,HASH);}
         void bootstrap(long n,long q){prepare("base",n,q);assertThat(config.begin("bootstrap","bootstrap-request",0,"base",null)).isTrue();assertThat(config.activateTarget("bootstrap",0,ack("bootstrap-request",0,"base"))).isTrue();}
         void seed(String id,String conversation){
@@ -41,7 +41,7 @@ class RuntimeSchemaIT extends PgIntegrationSupport {
             db.bootstrap();db.flywayConfiguration().target("8").load().migrate();var h=new Harness(db);h.seed("legacy","legacy-conversation");
             h.jdbc.sql("INSERT INTO gw.job_event(job_id,owner_system,type,payload,created_at) VALUES('legacy','TC','job.queued','{}',:now)").param("now",java.sql.Timestamp.from(NOW)).update();
             var before=h.jdbc.sql("SELECT version,checksum FROM gw_flyway.flyway_schema_history WHERE success AND version IS NOT NULL ORDER BY installed_rank").query().listOfRows();db.migrate();
-            assertThat(h.jdbc.sql("SELECT version,checksum FROM gw_flyway.flyway_schema_history WHERE success AND version<>'9' ORDER BY installed_rank").query().listOfRows()).isEqualTo(before);
+            assertThat(h.jdbc.sql("SELECT version,checksum FROM gw_flyway.flyway_schema_history WHERE success AND version NOT IN ('9','10') ORDER BY installed_rank").query().listOfRows()).isEqualTo(before);
             assertThat(h.value("SELECT event_seq FROM gw.job_event WHERE job_id='legacy'")).isOne();
             assertThat(new com.nori.ai.gateway.persistence.schema.SchemaVersionGuard(h.jdbc)).satisfies(guard->assertThatThrownBy(guard::verify).hasMessageContaining("기존 대기 전환"));
             h.prepare("base",5,0);assertThat(h.config.begin("bootstrap","request",0,"base",null)).isTrue();

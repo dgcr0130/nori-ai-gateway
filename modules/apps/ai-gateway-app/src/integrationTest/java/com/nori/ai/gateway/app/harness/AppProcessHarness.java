@@ -60,6 +60,7 @@ public final class AppProcessHarness implements AutoCloseable {
     public URI uri(String path){return URI.create("http://127.0.0.1:"+port+path);}
     public int awaitExit(Duration timeout)throws InterruptedException{if(!process.waitFor(timeout.toMillis(),TimeUnit.MILLISECONDS))throw new AssertionError("자식 JVM이 종료되지 않았습니다");return process.exitValue();}
     public int sentinelCount(){return sentinelCount.get();}
+    public boolean alive(){return process!=null&&process.isAlive();}
     private static String quote(String value){return "\""+value.replace("\\","\\\\").replace("\"","\\\"").replace("\n","\\n").replace("\r","\\r").replace("\t","\\t")+"\"";}
     @Override public void close(){
         for(Process child:children){var descendants=child.descendants().toList();for(var descendant:descendants)descendant.destroy();child.destroy();

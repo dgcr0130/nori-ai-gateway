@@ -39,6 +39,7 @@ public class WorkflowSourceFixture {
         volatile String codeText;
         volatile int commitStatus=200;
         final AtomicBoolean blockNextStop=new AtomicBoolean();
+        final AtomicBoolean stallNextBody=new AtomicBoolean();
         volatile CountDownLatch entered=new CountDownLatch(1),release=new CountDownLatch(1),ended=new CountDownLatch(1);
         volatile Runnable afterResponse=()->{};
         volatile Runnable afterStop=()->{};
@@ -76,7 +77,9 @@ public class WorkflowSourceFixture {
                 } else throw new AssertionError("등록되지 않은 localhost 시험 경로입니다");
                 byte[] bytes=body.getBytes(StandardCharsets.UTF_8);
                 int status=exchange.getRequestURI().getPath().contains("/repository/commits/")?commitStatus:200;
-                try {exchange.getResponseHeaders().set("Content-Type","application/json");exchange.sendResponseHeaders(status,bytes.length);exchange.getResponseBody().write(bytes);}
+                try {exchange.getResponseHeaders().set("Content-Type","application/json");
+                    if(stallNextBody.compareAndSet(true,false)){exchange.sendResponseHeaders(status,0);exchange.getResponseBody().write('{');exchange.getResponseBody().flush();entered.countDown();try{release.await();}catch(InterruptedException interrupted){Thread.currentThread().interrupt();}finally{ended.countDown();}return;}
+                    exchange.sendResponseHeaders(status,bytes.length);exchange.getResponseBody().write(bytes);}
                 finally {exchange.close();afterResponse.run();}
             });
             server.setExecutor(executor);server.start();
@@ -105,9 +108,18 @@ public class WorkflowSourceFixture {
             var values=new LinkedHashMap<String,String>();for(String part:uri.getRawQuery().split("&")){var pair=part.split("=",2);values.put(URLDecoder.decode(pair[0],StandardCharsets.UTF_8),URLDecoder.decode(pair[1],StandardCharsets.UTF_8));}return values;
         }
         void blockNext(){entered=new CountDownLatch(1);release=new CountDownLatch(1);ended=new CountDownLatch(1);blockNextStop.set(true);}
+        void blockNextBody(){entered=new CountDownLatch(1);release=new CountDownLatch(1);ended=new CountDownLatch(1);blockNextStop.set(false);stallNextBody.set(true);}
         @Override public void close(){release.countDown();server.stop(0);executor.close();meters.close();}
     }
     @Bean Server workflowSourceServer(org.springframework.beans.factory.ObjectProvider<com.nori.ai.gateway.app.hooks.SourceRequestProbe> probe) throws java.io.IOException{return new Server(Optional.ofNullable(probe.getIfAvailable()));}
+    @Bean @org.springframework.context.annotation.Primary SourceObservability workflowRuntimeObservations(Server server){return server.observations;}
+    @Bean @org.springframework.context.annotation.Primary com.nori.ai.gateway.app.config.SourceConnectorConfiguration.SourceSnapshot workflowRuntimeSourceSnapshot(Server server,org.springframework.beans.factory.ObjectProvider<GitSetup> git){
+        var setup=git.getIfAvailable();var type=com.nori.ai.gateway.app.config.SourceConnectorConfiguration.class;
+        var loki=new com.nori.ai.gateway.app.config.SourceConnectorConfiguration.SourceNode("loki",Optional.of(server.base()),true,false,Optional.empty());var tempo=new com.nori.ai.gateway.app.config.SourceConnectorConfiguration.SourceNode("tempo",Optional.of(server.base()),true,false,Optional.empty());
+        var code=new com.nori.ai.gateway.app.config.SourceConnectorConfiguration.SourceNode("gitlab",Optional.of(server.base()),setup!=null,true,setup==null?Optional.empty():Optional.of(setup.file));
+        var repositories=setup==null?List.<GitLabSourcePolicy.Repository>of():List.of(setup.repository);var lineage=setup==null?List.<GitLabSourcePolicy.LineageEntry>of():List.of(setup.lineage);
+        return new com.nori.ai.gateway.app.config.SourceConnectorConfiguration.SourceSnapshot(loki,tempo,code,new GitLabSourcePolicy(repositories,lineage),repositories,lineage,Optional.empty());
+    }
     // P14 실제 보존 reader Bean과 함께 등록되므로 이 fixture의 고정 관측을 명시 우선합니다(Source 조립 경로 시험은 실제 reader를 씁니다).
     @Bean @org.springframework.context.annotation.Primary SourceRetentionReader workflowTestRetention(Clock clock){return source->Optional.of(new SourceRetentionReader.VerifiedOldest(P09QueueSupport.NOW.minus(Duration.ofDays(7)),clock.instant()));}
     @Bean LokiLogConnector workflowLoki(Server server,SourceAuthorizationStep authorization,Clock clock,SourceRetentionReader retention,LokiProperties properties){return new LokiLogConnector(new SourceHttpClient(server.base(),"loki",server.observations),new SourceReadAccess(authorization,clock),retention,properties,clock);}

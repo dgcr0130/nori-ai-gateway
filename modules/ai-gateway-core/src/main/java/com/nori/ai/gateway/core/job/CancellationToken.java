@@ -4,7 +4,7 @@ import java.time.Duration;
 import java.util.*;
 
 public final class CancellationToken {
-    public enum Reason { CANCELLED, TIMEOUT }
+    public enum Reason { CANCELLED, TIMEOUT, OWNER_LOST }
     public interface InFlightCall {
         void abort();
         boolean awaitTermination(Duration timeout) throws InterruptedException;
@@ -14,8 +14,18 @@ public final class CancellationToken {
     private Thread worker;
     private java.time.Instant deadline;
     private java.time.Clock clock;
+    private Runnable ownership = () -> {};
+    public synchronized void ownership(Runnable check) { ownership=Objects.requireNonNull(check); }
+    public void assertLive() {
+        if(remaining(Duration.ofDays(36500)).isZero())throw new IllegalStateException("작업 실행권 또는 기한이 만료되었습니다");
+    }
     public synchronized void deadline(java.time.Instant value, java.time.Clock source) { deadline = Objects.requireNonNull(value); clock = Objects.requireNonNull(source); }
-    public synchronized Duration remaining(Duration limit) {
+    public Duration remaining(Duration limit) {
+        var before=timeRemaining(limit);if(before.isZero())return Duration.ZERO;
+        Runnable check;synchronized(this){if(reason!=null)return Duration.ZERO;check=ownership;}
+        check.run();return timeRemaining(limit);
+    }
+    private synchronized Duration timeRemaining(Duration limit) {
         if (reason != null) return Duration.ZERO;
         if (deadline == null) return limit;
         Duration left = Duration.between(clock.instant(), deadline);

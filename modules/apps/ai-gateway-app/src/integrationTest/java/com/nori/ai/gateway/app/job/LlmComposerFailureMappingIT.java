@@ -56,10 +56,9 @@ class LlmComposerFailureMappingIT extends LlmStubSupport {
     }
 
     @Test void overBudgetSourceUnitsAreSkippedWholeAndInsufficientSelectionNeverCallsComposer() throws Exception {
-        var server = context.getBean(WorkflowSourceFixture.Server.class);
-        server.traceVersions = List.of("image-tag"); server.spanName = "설비추적구간이름".repeat(700);
         context.getBean(com.nori.ai.gateway.integration.fixtures.StandardSystemStub.class).select("composer-oversize");
-        var job = admitScripted("composer-budget", "EQP-001 장애 원인 찾아줘", workflowFields(), List.of(classify(wire("INC", "EQP-001", null, null, null)), compose("FALLBACKMARK")), Optional.empty(), null);
+        // 사건 Workflow의 작은 파생 보고가 섞이지 않도록 과대 업무 근거 하나만 선택합니다.
+        var job = admitScripted("composer-budget", "EQP-001 상태 알려줘", windowOnly(), List.of(classify(wire("LQ", "EQP-001", null, null, null)), compose("FALLBACKMARK")), Optional.empty(), null);
         assertThat(terminal(job)).isEqualTo("PARTIAL");
         assertThat(result(job.jobId())).containsEntry("status", "PARTIAL").containsEntry("error_code", null);
         assertThat(payload(job.jobId()).path("answer").path("kind").asString()).isEqualTo("NO_EVIDENCE");

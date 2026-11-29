@@ -1,9 +1,22 @@
 package com.nori.ai.gateway.core.workflow;
 import com.nori.ai.gateway.core.registry.TaskType;
 import com.nori.ai.gateway.core.knowledge.*;
+import com.nori.ai.gateway.core.result.GroundedAnswer;
+import com.nori.ai.gateway.core.registry.SchemaContracts;
+import com.nori.ai.gateway.core.job.TerminalSpec;
 import java.util.*;
 /** 검색 후보가 아닌 실제 예산 안에 담긴 본문만 충분성 근거로 사용합니다. */
 public final class EvidenceCoverageEvaluator {
+    /** 추가 의미 진단은 보존하되 원천 집계·문장 검증·0건 답변의 소유권은 바꾸지 않습니다. */
+    public TerminalSpec complete(TerminalSpec spec,List<EvidenceCoverage> collected,List<EvidenceUnit> units) {
+        if(spec.resultPayload()==null)return spec;
+        if(collected.stream().noneMatch(value->value.requirement()!=null)&&units.stream().noneMatch(u->u.sourceType().equals("GIT")||u.retentionMeta()!=null&&!u.retentionMeta().path("sourceCoverage").isEmpty()))return spec;
+        var payload=new LinkedHashMap<>(spec.resultPayload());
+        GroundedAnswer answer=payload.containsKey("answer")?SchemaContracts.JSON.convertValue(payload.get("answer"),GroundedAnswer.class):
+            units.isEmpty()?GroundedAnswer.noEvidence():new GroundedAnswer("PARTIAL","자료는 확보했으나 검증된 답변을 작성하지 못했습니다.",List.of(),List.of());
+        payload.put("coverage",answered(collected,answer,units));
+        return new TerminalSpec(spec.jobStatus(),spec.resultStatus(),spec.errorCode(),spec.eventType(),spec.externalSuppressed(),payload,spec.resultSourceDeps(),spec.terminalCause(),spec.commitData());
+    }
     public boolean requiresDocuments(TaskType task){return task==TaskType.KNOWLEDGE_QUERY;}
     private static final Set<String> FUNCTIONS=Set.of("질문","답변","설명","방법","무엇","알려줘");
     public List<String> coreTerms(String question,SearchLanguage language,int limit) {

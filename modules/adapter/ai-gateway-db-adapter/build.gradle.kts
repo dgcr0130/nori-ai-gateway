@@ -8,7 +8,7 @@ dependencies {
     api("org.springframework.boot:spring-boot-starter-jdbc")
     // SchemaVersionGuard 의 MigrationVersion 비교만 쓴다. 앱 안 마이그레이션(Spring Flyway 자동 설정)은 없다.
     implementation(libs.flyway.core)
-    runtimeOnly("org.postgresql:postgresql")
+    implementation("org.postgresql:postgresql")
     testImplementation(libs.flyway.core)
     testImplementation(libs.archunit)
     testImplementation("org.springframework.boot:spring-boot-starter-test")

@@ -30,7 +30,7 @@ class JobQueueIT extends P09QueueSupport {
         assertThat(tx.<Boolean>execute(status->queue.start(cancelled.jobId(),NOW))).isFalse();assertThat(startedCount(cancelled.jobId())).isZero();
         // 이미 실행 중인 1개와 별개로 rollback 대상의 실제 실행 여유를 명시적으로 준비합니다.
         var runtime=context.getBean(RuntimeConfigRepository.class);String hash="a".repeat(64),relay="c".repeat(64);
-        runtime.prepare(new RuntimeConfigRepository.Revision("rollback-runtime",hash,"{}","fixture","pipeline","job","commit",hash,relay,hash,hash,"fixture-v2",2,6,60,180));
+        RuntimeTestSnapshots.prepare(context,"rollback-runtime",2,4,60,180);
         assertThat(runtime.begin("rollback-expand","rollback-request",runtime.snapshot().version(),"rollback-runtime",null)).isTrue();
         assertThat(runtime.activateTarget("rollback-expand",0,new RuntimeConfigRepository.Ack("rollback-request",0,"rollback-runtime",relay,hash))).isTrue();
         var rollback=admit("actor","rollback-start",Set.of());
@@ -60,7 +60,7 @@ class JobQueueIT extends P09QueueSupport {
         pauses().hold(PausePointRegistry.Point.SWEEPER_HOLD,"*");var job=admit("actor","lifetime",Set.of(PausePointRegistry.Point.BEFORE_CLASSIFICATION));await(()->pauses().reachedCount(PausePointRegistry.Point.BEFORE_CLASSIFICATION,job.jobId())==1);
         clock().advance(180);pauses().release(PausePointRegistry.Point.SWEEPER_HOLD,"*");context.getBean(JobTimeoutSweeper.class).sweepNow();assertThat(state(job.jobId())).isEqualTo("RUNNING");
         clock().advance(1);context.getBean(JobTimeoutSweeper.class).sweepNow();await(()->state(job.jobId()).equals("TIMED_OUT"));assertResult(job.jobId(),"TIMEOUT",null,"JOB_TIMEOUT");
-        var ledger=context.getBean(SlotLedger.class);await(()->ledger.activeCount()==0);assertThat(ledger.releaseCount()).isOne();assertThatThrownBy(()->ledger.release(job.jobId())).isInstanceOf(IllegalStateException.class);
+        var ledger=context.getBean(SlotLedger.class);await(()->ledger.activeCount()==0);assertThat(ledger.releaseCount()).isOne();ledger.release(job.jobId());assertThat(ledger.releaseCount()).isOne();
         assertThat(context.getBean(JobTerminalCommitter.class).commit(job.jobId(),TerminalSpec.forCause(TerminalSpec.Cause.JOB_TIMEOUT))).isFalse();assertThat(count("result")).isOne();
     }
     @Test @Tag("AC-28-JOBLIMIT-Q") void queueTimeIsPartOfWholeLifetime()throws Exception{
@@ -68,48 +68,22 @@ class JobQueueIT extends P09QueueSupport {
         clock().advance(50);pauses().release(PausePointRegistry.Point.DISPATCH_HOLD,"*");await(()->pauses().reachedCount(PausePointRegistry.Point.BEFORE_CLASSIFICATION,job.jobId())==1);
         clock().advance(140);pauses().release(PausePointRegistry.Point.SWEEPER_HOLD,"*");context.getBean(JobTimeoutSweeper.class).sweepNow();await(()->state(job.jobId()).equals("TIMED_OUT"));assertResult(job.jobId(),"TIMEOUT",null,"JOB_TIMEOUT");
     }
-    @Test @Tag("AC-28-CANCEL") void queuedCancelAndRunningAbortWaitForActualCallTermination()throws Exception{
-        var call=context.getBean(WorkflowSourceFixture.Server.class);call.blockNext();
+    @Test @Tag("AC-28-CANCEL") void queuedCancelAndRunningAbortFinishWithoutWaitingForRemoteTermination()throws Exception{
+        var call=context.getBean(WorkflowSourceFixture.Server.class);call.blockNextBody();
         var running=incident("cancel-running",Set.of());assertThat(call.entered.await(10,TimeUnit.SECONDS)).isTrue();
+        var ledger=context.getBean(SlotLedger.class);var token=ledger.token(running.jobId()).orElseThrow();
         var queued=admit("actor","cancel-queued",Set.of());var cancel=context.getBean(JobCancellationService.class);
         assertThat(context.getBean(JobTerminalCommitter.class).commit(running.jobId(),TerminalSpec.forCause(TerminalSpec.Cause.CANCELLED))).isFalse();
-        assertThat(cancel.cancel(scope("other"),running.jobId())).isFalse();assertThat(cancel.cancel(scope("actor"),queued.jobId())).isTrue();assertThat(state(queued.jobId())).isEqualTo("CANCELLED");
-        assertThat(jdbc().sql("SELECT cancel_requested_at IS NULL FROM gw.job WHERE id=:id").param("id",queued.jobId()).query(Boolean.class).single()).isTrue();
-        assertThat(cancel.cancel(scope("actor"),running.jobId())).isTrue();await(()->context.getBean(SlotLedger.class).token(running.jobId()).orElseThrow().reason().isPresent());
-        assertThat(state(running.jobId())).isEqualTo("RUNNING");assertThat(context.getBean(SlotLedger.class).activeCount()).isOne();assertThat(count("result")).isZero();
-        call.release.countDown();await(()->state(running.jobId()).equals("CANCELLED"));assertThat(call.ended.getCount()).isZero();assertThat(call.logs).hasValue(1);await(()->context.getBean(SlotLedger.class).activeCount()==0);
+        assertThat(cancel.cancel(scope("other"),running.jobId())).isFalse();assertThat(cancel.cancel(scope("actor"),queued.jobId())).isTrue();
+        assertThat(cancel.cancel(scope("actor"),running.jobId())).isTrue();assertThat(state(running.jobId())).isEqualTo("CANCELLED");assertThat(state(queued.jobId())).isEqualTo("CANCELLED");
+        assertThat(token.reason()).contains(CancellationToken.Reason.CANCELLED);assertThat(call.ended.getCount()).isOne();assertThat(count("result")).isZero();
+        assertThat(jdbc().sql("SELECT sum(held) FROM gw.capacity_pool WHERE pool_key IN ('ADMISSION','JOB')").query(Long.class).single()).isZero();
+        await(()->ledger.activeCount()==0);assertThat(call.ended.getCount()).isOne();
+        var registry=context.getBean(com.nori.ai.gateway.app.config.RuntimeConfigRegistry.class);RuntimeTestSnapshots.activate(context,1,4);registry.evictUnused();assertThat(registry.referencedRevisions()).isZero();
+        call.release.countDown();await(()->call.ended.getCount()==0);
+        assertThat(ledger.releaseCount()).isOne();assertThat(count("result")).isZero();
+        for(String id:List.of(queued.jobId(),running.jobId()))assertJobAuditLineage(id,true);
         assertThat(jdbc().sql("SELECT count(*) FROM gw.job_event WHERE type='job.cancelled'").query(Integer.class).single()).isEqualTo(2);
-        call.blockNext();var late=incident("late-cancel-signal",Set.of(PausePointRegistry.Point.TERMINAL_PRECOMMIT));
-        assertThat(call.entered.await(10,TimeUnit.SECONDS)).isTrue();
-        var requested=new CountDownLatch(1);var allowSignal=new CountDownLatch(1);
-        var repository=spy(context.getBean(JobRepository.class));var ledger=context.getBean(SlotLedger.class);
-        doAnswer(invocation->{
-            var accepted=invocation.callRealMethod();requested.countDown();
-            if(!allowSignal.await(15,TimeUnit.SECONDS))throw new IllegalStateException("시험 취소 신호 대기 한도를 넘었습니다");
-            return accepted;
-        }).when(repository).requestCancel(any(),eq(late.jobId()),eq("CANCELLED"));
-        var delayed=new JobCancellationService(repository,context.getBean(JobTerminalCommitter.class),ledger);
-        try(var executor=Executors.newVirtualThreadPerTaskExecutor()){
-            var cancellation=executor.submit(()->delayed.cancel(scope("actor"),late.jobId()));
-            try{
-                assertThat(requested.await(10,TimeUnit.SECONDS)).isTrue();
-                call.release.countDown();
-                assertThat(pauses().awaitReached(PausePointRegistry.Point.TERMINAL_PRECOMMIT,late.jobId(),Duration.ofSeconds(10))).isTrue();
-                assertThat(call.ended.getCount()).isZero();
-                assertThat(ledger.terminated(late.jobId())).isTrue();
-                allowSignal.countDown();assertThat(cancellation.get(10,TimeUnit.SECONDS)).isTrue();
-                // 호출이 끝난 뒤 지연된 신호가 terminal tx를 중단시키지 않아야 합니다.
-                assertThat(ledger.token(late.jobId()).orElseThrow().reason()).isEmpty();
-            }finally{
-                allowSignal.countDown();call.release.countDown();
-                pauses().release(PausePointRegistry.Point.TERMINAL_PRECOMMIT,late.jobId());
-            }
-        }
-        await(()->state(late.jobId()).equals("CANCELLED"));await(()->ledger.activeCount()==0);
-        assertThat(ledger.releaseCount()).isEqualTo(2);assertThat(count("result")).isZero();
-        var jobs=List.of(queued.jobId(),running.jobId(),late.jobId());for(String id:jobs)assertJobAuditLineage(id,true);
-        assertThat(jdbc().sql("SELECT count(*) FROM gw.audit_event WHERE job_id IS NULL OR job_id NOT IN (:ids)").param("ids",jobs).query(Integer.class).single()).isZero();
-        assertThat(jdbc().sql("SELECT count(*) FROM gw.job_event WHERE job_id=:id AND type='job.cancelled'").param("id",late.jobId()).query(Integer.class).single()).isOne();
     }
     @Test @Tag("AC-28-ATOMIC") void twoAdmissionsAtLastQueuePlaceProduceExactlyOneAcceptance()throws Exception{
         var running=admit("actor","running",Set.of(PausePointRegistry.Point.BEFORE_CLASSIFICATION));await(()->state(running.jobId()).equals("RUNNING"));for(int i=0;i<3;i++)admit("actor","fill"+i,Set.of());

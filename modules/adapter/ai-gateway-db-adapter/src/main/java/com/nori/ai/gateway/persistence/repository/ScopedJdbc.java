@@ -18,6 +18,9 @@ abstract class ScopedJdbc {
     }
     protected JdbcClient.StatementSpec scoped(VerifiedSystemScope scope, String sql) {
         Objects.requireNonNull(scope, "인증 범위가 필요합니다");
+        // WITH로 시작하는 INSERT/UPDATE도 있으므로 SELECT만 읽기로 취급합니다.
+        if(scope.execution()!=null && !sql.stripLeading().matches("(?is)^SELECT\\b.*"))
+            new com.nori.ai.gateway.persistence.queue.WorkerLeaseRepository(jdbc).assertCurrent(scope.execution(),clock);
         return jdbc.sql(sql).param("bound", scope.boundSystem().name()).param("actor", scope.actorRef().value())
             // PostgreSQL의 마이크로초 정밀도로 내림하여 JDBC 반올림이 미래의 만료 경계를 넘지 않게 합니다.
             .param("now", Timestamp.from(clock.instant().truncatedTo(ChronoUnit.MICROS)));

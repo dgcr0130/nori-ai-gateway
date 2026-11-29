@@ -90,6 +90,7 @@ public final class ComposerService {
     private final LlmCallObserver observer;
     private final LlmCallAudit audit;
     private final String systemPrompt;
+    private final String groundedPrompt;
     private final FactCheck factCheck;
     private final java.util.Map<com.nori.ai.gateway.core.scope.OwnerSystem,Presentation> presentations;
     private final Presentation defaultPresentation;
@@ -118,6 +119,13 @@ public final class ComposerService {
         this(inference,reducer,policy,answers,expiry,observer,audit,systemPrompt,language,configurationSha256,presentations,new Presentation(java.util.Map.of(),java.util.Set.of()));
     }
     private ComposerService(InferenceClient inference,PromptReducer reducer,TokenBudgetPolicy policy,AnswerTokenCounting answers,ExpiryCheckpoint expiry,LlmCallObserver observer,LlmCallAudit audit,String systemPrompt,com.nori.ai.gateway.core.knowledge.SearchLanguage language,String configurationSha256,java.util.Map<com.nori.ai.gateway.core.scope.OwnerSystem,Presentation> presentations,Presentation defaultPresentation) {
+        this(inference,reducer,policy,answers,expiry,observer,audit,systemPrompt,language,configurationSha256,presentations,defaultPresentation,GroundedFacts.prompt());
+    }
+    public ComposerService(InferenceClient inference,PromptReducer reducer,TokenBudgetPolicy policy,AnswerTokenCounting answers,ExpiryCheckpoint expiry,LlmCallObserver observer,LlmCallAudit audit,String systemPrompt,com.nori.ai.gateway.core.knowledge.SearchLanguage language,String configurationSha256,java.util.Map<com.nori.ai.gateway.core.scope.OwnerSystem,Presentation> presentations,String groundedPrompt) {
+        this(inference,reducer,policy,answers,expiry,observer,audit,systemPrompt,language,configurationSha256,presentations,new Presentation(java.util.Map.of(),java.util.Set.of()),groundedPrompt);
+    }
+    private ComposerService(InferenceClient inference,PromptReducer reducer,TokenBudgetPolicy policy,AnswerTokenCounting answers,ExpiryCheckpoint expiry,LlmCallObserver observer,LlmCallAudit audit,String systemPrompt,com.nori.ai.gateway.core.knowledge.SearchLanguage language,String configurationSha256,java.util.Map<com.nori.ai.gateway.core.scope.OwnerSystem,Presentation> presentations,Presentation defaultPresentation,String groundedPrompt) {
+        this.groundedPrompt=Objects.requireNonNull(groundedPrompt);
         this.configurationSha256=Objects.requireNonNull(configurationSha256);
         this.factCheck=new FactCheck(language);this.presentations=java.util.Map.copyOf(presentations);this.defaultPresentation=defaultPresentation;
         this.inference = Objects.requireNonNull(inference, "inference");
@@ -194,8 +202,8 @@ public final class ComposerService {
     private boolean fits(Grounded value) {return value.reduction().withinBudget()&&answers.count(value.data())<=evidenceTokens&&answers.count(value.output().schema())<=evidenceTokens;}
     private Grounded grounded(JobContext job,String question,List<com.nori.ai.gateway.core.workflow.EvidenceUnit> units,Optional<ClassificationService.HistoryPair> history) {
         String data=GroundedFacts.data(question,units,history);var output=GroundedFacts.output(units.size());
-        var draft=new PromptDraft(GroundedFacts.prompt(),"boundSystem: "+job.scope().boundSystem().name(),List.of(),List.of(),"",List.of(),List.of(),question);
-        var reduction=reducer.reduce(CallType.COMPOSER,draft,value->GroundedFacts.messages(job.scope().boundSystem().name(),data));
+        var draft=new PromptDraft(groundedPrompt,"boundSystem: "+job.scope().boundSystem().name(),List.of(),List.of(),"",List.of(),List.of(),question);
+        var reduction=reducer.reduce(CallType.COMPOSER,draft,value->List.of(new ChatMessage(ChatMessage.Role.SYSTEM,groundedPrompt+"\nboundSystem: "+job.scope().boundSystem().name()),new ChatMessage(ChatMessage.Role.USER,data)));
         return new Grounded(List.copyOf(units),data,output,reduction);
     }
     private Result composeGrounded(JobContext job,Input input) {

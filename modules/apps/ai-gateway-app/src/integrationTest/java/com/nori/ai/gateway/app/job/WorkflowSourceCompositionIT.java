@@ -22,14 +22,15 @@ class WorkflowSourceCompositionIT extends P09QueueSupport {
 }
 
 class WorkflowDuplicateSourceIT extends P09QueueSupport {
+    @Override protected void startApplication(Class<?>... sources){assertThatThrownBy(()->super.startApplication(sources)).isInstanceOf(org.springframework.beans.factory.NoUniqueBeanDefinitionException.class);}
     @TestConfiguration(proxyBeanMethods=false) static class Duplicates {
         @Bean LokiLogConnector duplicateWorkflowLoki(WorkflowSourceFixture.Server server,SourceAuthorizationStep authorization,Clock clock,SourceRetentionReader retention,LokiProperties properties){return new LokiLogConnector(new SourceHttpClient(server.base(),"loki",server.observations),new SourceReadAccess(authorization,clock),retention,properties,clock);}
     }
     @Override protected Class<?>[] extraSources(){return new Class<?>[]{HarnessObservationsEndpoint.class,WorkflowSourceFixture.class,Duplicates.class};}
     @Test void duplicateConcreteProvidersRemainAnExplicitFailureAndNeverChooseOneToSendHttp() throws Exception {
-        assertThat(context.getBeansOfType(LokiLogConnector.class)).hasSize(2);var accepted=incident("duplicate-source",Set.of());await(()->state(accepted.jobId()).equals("FAILED"));
+        assertThat(context.getBeansOfType(LokiLogConnector.class)).hasSize(2);
+        assertThat(context.getBean(com.nori.ai.gateway.persistence.queue.RuntimeConfigRepository.class).snapshot().revision()).isEqualTo("test-runtime");
         var server=context.getBean(WorkflowSourceFixture.Server.class);assertThat(server.logs).hasValue(0);assertThat(server.traces).hasValue(0);assertThat(count("cache_entry")).isZero();
-        assertThat(jdbc().sql("SELECT error_code FROM gw.result WHERE job_id=:job").param("job",accepted.jobId()).query(String.class).single()).isEqualTo("CONTRACT_INVALID");
-        String raw=jdbc().sql("SELECT payload::text FROM gw.tool_execution WHERE job_id=:job AND capability_id='logs.search'").param("job",accepted.jobId()).query(String.class).single();assertThat(raw).doesNotContain("127.0.0.1","duplicateWorkflowLoki","NoUniqueBeanDefinitionException");
+        assertThat(count("job")).isZero();assertThat(count("result")).isZero();assertThat(jdbc().sql("SELECT count(*) FROM gw.tool_execution").query(Integer.class).single()).isZero();assertThat(jdbc().sql("SELECT count(*) FROM gw.runtime_execution_bundle").query(Integer.class).single()).isZero();
     }
 }

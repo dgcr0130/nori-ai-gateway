@@ -62,7 +62,7 @@ class WorkerRestartEpochIT extends P09QueueSupport {
                 }else if(which.equals("f")){assertThat(restoreCalls).isOne();assertThat(parent.sql("SELECT status FROM gw.job ORDER BY seq").query(String.class).list()).containsExactly("RUNNING","QUEUED");}
                 else{
                     assertThat(context.getBean(ReadinessGate.class).ready()).isTrue();assertThat(lateCalls).isOne();assertThat(restoreCalls).isZero();
-                    assertThat(parent.sql("SELECT count(*) FROM gw.cache_entry").query(Integer.class).single()).isZero();
+                    assertThat(parent.sql("SELECT count(*) FROM gw.cache_entry").query(Integer.class).single()).isEqualTo(data?2:0);
                     if(data)assertThat(parent.sql("SELECT error_code FROM gw.result WHERE job_id='epoch-RUNNING'").query(String.class).single()).isEqualTo("WORKER_INTERRUPTED");
                     if(which.equals("a"))assertThat(parent.sql("SELECT recorded_at FROM gw.instance_epoch").query(java.sql.Timestamp.class).single().toInstant()).isEqualTo(NOW);
                 }

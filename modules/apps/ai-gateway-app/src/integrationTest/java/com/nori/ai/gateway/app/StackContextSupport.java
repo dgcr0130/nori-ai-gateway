@@ -105,6 +105,8 @@ public abstract class StackContextSupport {
             .sources(com.nori.ai.gateway.app.job.P09TestPorts.class, LocalSourceIsolation.class).sources(additionalSources)
             .properties(properties)
             .web(applicationType()).profiles(activeProfiles()).run(arguments.toArray(String[]::new));
+        var runtime=context.getBean(com.nori.ai.gateway.persistence.queue.RuntimeConfigRepository.class);
+        if(context.getBean(com.nori.ai.gateway.app.job.recovery.ReadinessGate.class).ready()&&runtime.snapshot().revision()!=null&&!com.nori.ai.gateway.core.registry.SchemaContracts.JSON.readTree(runtime.revisionDocument(runtime.snapshot().revision())).has("capacity"))com.nori.ai.gateway.app.job.RuntimeTestSnapshots.activate(context,runtimeJobs(),runtimeQueued());
     }
 
     /** 접수 서비스를 직접 부르는 시험이 인입 filter와 같은 앱 OpenTelemetry Bean의 실제 SDK 서버 span 안에서 호출하게 한다. */
