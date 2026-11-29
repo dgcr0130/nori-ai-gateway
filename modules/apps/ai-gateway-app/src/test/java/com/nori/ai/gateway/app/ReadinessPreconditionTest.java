@@ -6,6 +6,10 @@ import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.*;
 
 class ReadinessPreconditionTest {
+    @Test void unavailableInferencePreparationKeepsApiReadyWithoutOpeningAdmissionOrStartingWorkers(){
+        var events=new ArrayList<Object>();var gate=new ReadinessGate(List.of(new ReadinessPrecondition(){public int order(){return 0;}public void run(){throw new ReadinessPrecondition.PreparationFailed();}}),events::add);
+        gate.run(null);assertThat(gate.apiReady()).isTrue();assertThat(gate.ready()).isFalse();assertThat(gate.admissionReady()).isFalse();assertThat(events).isEmpty();gate.down();assertThat(gate.apiReady()).isFalse();
+    }
     @Test void executesInOrderStopsAtFirstFailureAndPublishesOnlyAfterAllSuccess(){
         var calls=new ArrayList<Integer>();var events=new ArrayList<Object>();
         var gate=new ReadinessGate(List.of(condition(3,false,calls),condition(1,false,calls),condition(2,true,calls)),events::add);

@@ -82,6 +82,11 @@ public final class AuditFieldAllowlist {
             previous = step.stage();
         }
         if (call.model() == null || !VERSION.matcher(call.model()).matches() || call.promptVersion() == null || !VERSION.matcher(call.promptVersion()).matches()) throw rejected("versions");
+        var metadata=call.callMetadata();if(metadata!=null){
+            for(String value:java.util.List.of(metadata.configRevision(),metadata.modelProfile(),metadata.modelRevision()))if(!VERSION.matcher(value).matches())throw rejected("versions");
+            if(metadata.sent()!=call.sent()||(metadata.callId()==null)!=(metadata.endpoint()==null)||(metadata.callId()==null)!=(metadata.physicalGroup()==null))throw rejected("callBinding");
+            if(metadata.endpoint()!=null)for(String value:java.util.List.of(metadata.endpoint(),metadata.physicalGroup()))if(!value.matches("[A-Za-z0-9_.:-]{1,256}"))throw rejected("callBinding");
+        }
     }
     private void requireJob(AuditEvent event) {
         requireUuid("conversationId", event.conversationId()); requireUuid("jobId", event.jobId());

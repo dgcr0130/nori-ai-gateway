@@ -9,6 +9,8 @@ import java.util.List;
  * verify 의 LLM_STUB 는 이 계층만 대체한다(Plan P19 N10 — 예산 guard·잘림 감지는 Client 에 남는다).
  */
 public interface ChatTransport {
+    /** verify 장식도 endpoint별 실제 전송기로 다시 결속하며 운영 기본은 전달한 전송기입니다. */
+    default ChatTransport rebind(ChatTransport actual) { return actual; }
     /** 실패는 원인 예외 그대로 던진다. Client 가 클래스명만 남기고 변환한다. */
     Response send(CallType type, List<ChatMessage> messages, int maxTokens);
 

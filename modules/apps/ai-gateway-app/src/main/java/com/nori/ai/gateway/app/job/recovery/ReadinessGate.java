@@ -11,6 +11,7 @@ public final class ReadinessGate implements ApplicationRunner,Ordered {
     public record RecoveryCompleted(){}
     private final List<ReadinessPrecondition> preconditions;private final ApplicationEventPublisher publisher;
     private volatile boolean ready;
+    private volatile boolean apiReady;
     private final Set<String> knowledgeFailures=java.util.concurrent.ConcurrentHashMap.newKeySet();
     public ReadinessGate(List<ReadinessPrecondition> preconditions,ApplicationEventPublisher publisher){
         this.preconditions=preconditions.stream().sorted(Comparator.comparingInt(ReadinessPrecondition::order)).toList();this.publisher=publisher;
@@ -19,16 +20,18 @@ public final class ReadinessGate implements ApplicationRunner,Ordered {
     }
     @Override public int getOrder(){return Ordered.HIGHEST_PRECEDENCE+1;}
     @Override public void run(ApplicationArguments args){
-        ready=false;
+        ready=false;apiReady=false;
         try{for(var condition:preconditions){long started=System.nanoTime();event(System.getLogger(getClass().getName()),INFO,"STARTUP_PRECONDITION_STARTED","condition",condition.getClass().getSimpleName());try{condition.run();}catch(RuntimeException failure){failure(System.getLogger(getClass().getName()),ERROR,"STARTUP_PRECONDITION_FAILED",failure,"condition",condition.getClass().getSimpleName());throw failure;}event(System.getLogger(getClass().getName()),INFO,"STARTUP_PRECONDITION_COMPLETED","condition",condition.getClass().getSimpleName(),"durationMs",(System.nanoTime()-started)/1_000_000);}}
         catch(RecoveryModeRouter.RestorePathRequired pending){com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(ReadinessGate.class.getName()),"READINESS_GATE_FAILED",pending);System.getLogger(ReadinessGate.class.getName()).log(System.Logger.Level.WARNING,"RESTORE_PATH_REQUIRED");return;}
-        catch(ReadinessPrecondition.PreparationFailed failed){com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(ReadinessGate.class.getName()),"READINESS_GATE_FAILED",failed);System.getLogger(ReadinessGate.class.getName()).log(System.Logger.Level.WARNING,"DOCUMENT_SYNC_FAILED");return;}
-        ready=true;event(System.getLogger(getClass().getName()),INFO,"STARTUP_READY","preconditions",preconditions.size());publisher.publishEvent(new RecoveryCompleted());
+        catch(ReadinessPrecondition.PreparationFailed failed){com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(ReadinessGate.class.getName()),"READINESS_GATE_FAILED",failed);System.getLogger(ReadinessGate.class.getName()).log(System.Logger.Level.WARNING,"DOCUMENT_SYNC_FAILED");apiReady=true;return;}
+        ready=true;apiReady=true;event(System.getLogger(getClass().getName()),INFO,"STARTUP_READY","preconditions",preconditions.size());publisher.publishEvent(new RecoveryCompleted());
     }
     public boolean ready(){return ready;}
+    /** 모델/문서 준비 실패로 기존 결과·취소·SSE의 API를 Service에서 제거하지 않습니다. */
+    public boolean apiReady(){return apiReady;}
     public boolean admissionReady(){return ready&&knowledgeFailures.isEmpty();}
     public boolean startupReady(){return ready;}
     public void knowledgeUnavailable(String system){knowledgeFailures.add(system);}
     public void knowledgeRestored(String system){knowledgeFailures.remove(system);}
-    public void down(){ready=false;}
+    public void down(){ready=false;apiReady=false;}
 }

@@ -13,6 +13,7 @@ public final class RuntimeConfigRegistry implements AutoCloseable {
         Optional<ClassificationService> classifier();
         com.nori.ai.gateway.core.job.InferenceMode mode();
         com.nori.ai.gateway.core.job.WorkflowExecutor workflow();
+        default Optional<com.nori.ai.gateway.core.port.InferenceClient> inference(){return Optional.empty();}
         @Override void close();
     }
     public interface Factory {
@@ -30,7 +31,10 @@ public final class RuntimeConfigRegistry implements AutoCloseable {
     private final java.util.concurrent.ConcurrentHashMap<String,java.util.concurrent.CompletableFuture<Entry>> entries=new java.util.concurrent.ConcurrentHashMap<>();
     public RuntimeConfigRegistry(RuntimeConfigRepository repository,Factory factory){this.repository=repository;this.factory=factory;}
     public Handle acquire(JobExecution execution){
-        String revision=execution.configRevision();
+        return acquireRevision(execution.configRevision());
+    }
+    /** 준비·문서·검토의 신뢰된 내부 호출도 가짜 Job 없이 저장 revision의 동일 묶음을 확보합니다. */
+    public Handle acquireRevision(String revision){
         for(;;){var created=new java.util.concurrent.CompletableFuture<Entry>();var future=entries.putIfAbsent(revision,created);
         if(future==null){future=created;try{var stored=repository.executionRevision(revision);
             var gateway=SchemaContracts.JSON.readValue(stored.document(),new tools.jackson.core.type.TypeReference<Map<String,Object>>(){});
@@ -45,7 +49,7 @@ public final class RuntimeConfigRegistry implements AutoCloseable {
     public int referencedRevisions(){return entries.size();}
     private void retireUnused(String revision,Entry entry){
         synchronized(entry){if(entry.references!=0||entry.retired)return;}
-        if(repository.executionReferenced(revision))return;
+        if(repository.executionObjectsReferenced(revision))return;
         boolean close=false;synchronized(entry){if(entry.references==0&&!entry.retired){entry.retired=true;entries.remove(revision);close=true;}}
         if(close)entry.bundle.close();
     }

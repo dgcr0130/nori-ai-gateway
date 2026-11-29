@@ -74,7 +74,8 @@ class ArchitectureRulesTest {
         rules.put("queue.RuntimeConfigRepository.snapshot()",Set.of());
         rules.put("queue.RuntimeConfigRepository.executionRevision(java.lang.String)",Set.of("app.config.RuntimeConfigRegistry"));
         rules.put("queue.RuntimeConfigRepository.revisionDocument(java.lang.String)",Set.of("app.config.RuntimeConfigRegistry"));
-        rules.put("queue.RuntimeConfigRepository.executionReferenced(java.lang.String)",Set.of("app.config.RuntimeConfigRegistry"));
+        rules.put("queue.RuntimeConfigRepository.executionReferenced(java.lang.String)",Set.of());
+        rules.put("queue.RuntimeConfigRepository.executionObjectsReferenced(java.lang.String)",Set.of("app.config.RuntimeConfigRegistry"));
         rules.put("queue.RuntimeConfigRepository.prepareExecutionBundle(java.lang.String,java.lang.String,java.lang.String)",Set.of("app.config.RuntimeConfigRegistry"));
         rules.put("queue.RuntimeConfigRepository.begin(java.lang.String,java.lang.String,long,java.lang.String,java.lang.String)",Set.of());
         rules.put("queue.RuntimeConfigRepository.activateLimit(java.lang.String,long,com.nori.ai.gateway.persistence.queue.RuntimeConfigRepository$Ack)",Set.of());
@@ -96,6 +97,17 @@ class ArchitectureRulesTest {
         rules.put("queue.recovery.CacheInvalidationRepository.deleteAllCacheEntries()",Set.of());
         rules.put("queue.recovery.DbSystemIdentifierReader.read()",Set.of("app.job.recovery.RecoveryModeRouter"));
         rules.put("queue.recovery.DatabaseEmptinessProbe.isEmpty()",Set.of("app.job.recovery.RecoveryModeRouter"));
+        rules.put("queue.InferencePermitRepository.bindRevision(java.lang.String,java.lang.String)",Set.of("integration.inference.DurableInferenceRouting"));
+        rules.put("queue.InferencePermitRepository.enqueue(com.nori.ai.gateway.core.port.InferencePermitPort$Request)",Set.of("integration.inference.DurableInferenceRouting"));
+        rules.put("queue.InferencePermitRepository.nextWaiting(java.util.Collection)",Set.of("integration.inference.InferenceWaitCoordinator"));
+        rules.put("queue.InferencePermitRepository.tryAcquire(com.nori.ai.gateway.core.port.InferencePermitPort$Request)",Set.of("integration.inference.DurableInferenceRouting","integration.inference.InferenceWaitCoordinator"));
+        rules.put("queue.InferencePermitRepository.arm(com.nori.ai.gateway.core.port.InferencePermitPort$Permit)",Set.of("integration.inference.InferenceCallHandle"));
+        rules.put("queue.InferencePermitRepository.finish(com.nori.ai.gateway.core.port.InferencePermitPort$Permit,boolean,boolean,boolean)",Set.of("integration.inference.InferenceCallHandle","integration.inference.InferenceWaitCoordinator"));
+        rules.put("queue.InferencePermitRepository.abandon(java.util.UUID,java.lang.String)",Set.of("core.port.InferencePermitPort"));
+        rules.put("queue.InferencePermitRepository.abandon(com.nori.ai.gateway.core.port.InferencePermitPort$Request)",Set.of("integration.inference.DurableInferenceRouting","integration.inference.InferenceWaitCoordinator"));
+        rules.put("queue.InferencePermitRepository.retryCompletions()",Set.of());
+        rules.put("queue.InferencePermitRepository.pendingCompletions()",Set.of());
+        rules.put("queue.InferencePermitRepository.close()",Set.of());
         return rules;
     }
     @Test void everyQueueSqlMethodHasClosedSignatureAndActualProductionCaller()throws Exception{
@@ -107,6 +119,7 @@ class ArchitectureRulesTest {
             for(var call:type.getMethodCallsFromSelf()){
                 String owner=call.getTargetOwner().getName();
                 if(owner.equals(PREFIX+"core.port.RuntimeReservationPort")&&call.getName().equals("reserve"))owner=PREFIX+"persistence.queue.RuntimeReservationRepository";
+                if(owner.equals(PREFIX+"core.port.InferencePermitPort"))owner=PREFIX+"persistence.queue.InferencePermitRepository";
                 if(type.getName().startsWith(owner+"$")&&call.getTarget().resolveMember().map(m->m.getModifiers().contains(com.tngtech.archunit.core.domain.JavaModifier.PRIVATE)).orElse(false))continue;
                 if(!owner.startsWith(PREFIX+"persistence.queue.")||owner.equals(type.getName())||call.getTargetOwner().reflect().isRecord())continue;
                 String signature=owner.substring((PREFIX+"persistence.").length())+"."+call.getName()+"("+String.join(",",call.getTarget().getRawParameterTypes().stream().map(c->c.getName()).toList())+")";

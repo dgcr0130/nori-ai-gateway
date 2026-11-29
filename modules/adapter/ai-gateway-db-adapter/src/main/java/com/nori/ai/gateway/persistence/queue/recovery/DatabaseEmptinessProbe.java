@@ -12,6 +12,10 @@ public final class DatabaseEmptinessProbe {
             .query((rs,n)->new String[]{rs.getString(1),rs.getString(2)}).list();
         for(var table:tables) {
             if(EXCLUDED.contains(table[0]+"."+table[1]))continue;
+            if("gw.inference_scheduler".equals(table[0]+"."+table[1])) {
+                if(jdbc.sql("SELECT EXISTS(SELECT 1 FROM gw.inference_scheduler WHERE last_purpose IS NOT NULL OR last_endpoint IS NOT NULL)").query(Boolean.class).single())return false;
+                continue;
+            }
             if("gw.runtime_active".equals(table[0]+"."+table[1])) {
                 if(jdbc.sql("SELECT EXISTS(SELECT 1 FROM gw.runtime_active WHERE revision IS NOT NULL OR version<>0 OR operation_id IS NOT NULL OR admission_open OR limit_epoch<>0 OR normalization_pending OR guard_request_id IS NOT NULL)").query(Boolean.class).single())return false;
                 continue;

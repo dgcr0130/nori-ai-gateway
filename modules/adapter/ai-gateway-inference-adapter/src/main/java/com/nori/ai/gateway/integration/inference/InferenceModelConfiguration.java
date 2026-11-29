@@ -52,11 +52,9 @@ public class InferenceModelConfiguration implements org.springframework.beans.fa
 
     /** 적합성 시험도 생산 전송 설정을 사용하며 관측기는 본문을 출력하지 않고 실제 송신 바이트만 계수합니다. */
     static OpenAIClient openAiClient(InferenceEndpointConfig endpoint, java.util.function.UnaryOperator<HttpClient> observer) {
-        // pool 을 두지 않아 끊긴 유휴 연결을 재사용하다 실패하는 경로를 없앤다(재전송 불가 본문과 함께 쓴다).
+        // 명시적 retry/redirect 차단을 갖춘 pool을 공유하며 본문은 한 번만 송신합니다.
         var timeout = timeout(endpoint.settings().requestTimeout());
-        var builder = SpringAiOpenAiHttpClient.builder().timeout(timeout).maxIdleConnections(0).keepAliveDuration(Duration.ofSeconds(1));
-        if(endpoint.tls()!=null)builder.sslSocketFactory(endpoint.tls().socketFactory()).trustManager(endpoint.tls().trustManager());
-        var transport=builder.build();
+        var transport=new PooledInferenceHttpClient(endpoint,endpoint.settings().generationConcurrency());
         return new OpenAIClientImpl(ClientOptions.builder().httpClient(observer.apply(new SingleAttemptHttpClient(transport, endpoint.apiKey(), endpoint.settings().requestTimeout()))).baseUrl(endpoint.sdkBaseUrl())
             .apiKey(NO_AUTH_PLACEHOLDER).maxRetries(0).timeout(timeout).logLevel(LogLevel.OFF).build());
     }

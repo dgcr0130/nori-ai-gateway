@@ -17,7 +17,7 @@ import org.springframework.web.client.RestClient;
 /** 모델 목록만으로 준비를 선언하지 않고 실제 생성·임베딩 계약을 함께 검사합니다. */
 @ConditionalOnProperty(name = "ai.gateway.inference.mode", havingValue = "enabled")
 public final class OpenAiReadinessProbe implements AutoCloseable {
-    public enum State { READY, MODEL_LOADING, INFERENCE_UNAVAILABLE }
+    public enum State { READY, MODEL_LOADING, INFERENCE_UNAVAILABLE, BUSY }
     public enum Reason { NONE, NO_RESPONSE, ENDPOINT_ERROR }
     public record Observation(State state, Reason reason, Integer embeddingDimension) {
         public Observation { Objects.requireNonNull(state); Objects.requireNonNull(reason); }
@@ -42,6 +42,7 @@ public final class OpenAiReadinessProbe implements AutoCloseable {
 
     List<String> modelNames() {return List.of(endpoint.settings().generationModel(),endpoint.settings().embeddingModel());}
     public Observation probe() {
+        if(inference instanceof SpringAiOpenAiInferenceClient client){var prepared=client.prepareModels();if(prepared.isPresent())return prepared.get();}
         long logStarted=System.nanoTime();event(System.getLogger(getClass().getName()),INFO,"LLM_READINESS_REQUEST","endpoint",endpoint.readinessUri(),"generationModel",endpoint.settings().generationModel(),"embeddingModel",endpoint.settings().embeddingModel());
         try {
             var observation = http.get().uri(endpoint.readinessUri()).exchange((request, response) -> {
@@ -55,10 +56,12 @@ public final class OpenAiReadinessProbe implements AutoCloseable {
             if (observation.state() != State.READY) return observation;
             var outcome = inference.chat(CallType.CLASSIFY, List.of(new ChatMessage(ChatMessage.Role.USER, "응답")),
                 endpoint.settings().policy().budget(CallType.CLASSIFY).requestMaxTokens());
+            if(outcome instanceof InferenceClient.CallFailed failed&&failed.reason()==InferenceClient.FailureReason.BUSY)return new Observation(State.BUSY,Reason.NONE,null);
             if (!(outcome instanceof InferenceClient.Completed completed) || com.nori.ai.gateway.core.llm.AnswerCheck.failure(completed, endpoint.settings().policy().budget(CallType.CLASSIFY), tokenizer::countText) != null) return error();
-            var vectors = inference.embed(List.of("준비 확인"));
+            var vectors = inference.embed(List.of("준비 확인"),com.nori.ai.gateway.core.job.InferenceCallContext.operation("SYSTEM",com.nori.ai.gateway.core.job.InferenceCallContext.OwnerKind.READINESS,new com.nori.ai.gateway.core.job.CancellationToken(),com.nori.ai.gateway.core.job.InferenceCallContext.Purpose.READINESS));
             event(System.getLogger(getClass().getName()),INFO,"LLM_READINESS_COMPLETED","state",State.READY,"dimension",vectors.getFirst().length,"durationMs",(System.nanoTime()-logStarted)/1_000_000);
             return new Observation(State.READY, Reason.NONE, vectors.getFirst().length);
+        } catch(InferenceClient.EmbeddingFailed busy){if(busy.reason()==InferenceClient.FailureReason.BUSY)return new Observation(State.BUSY,Reason.NONE,null);return error();
         } catch (org.springframework.web.client.RestClientException unavailable) {com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(OpenAiReadinessProbe.class.getName()),"OPEN_AI_READINESS_PROBE_FAILED",unavailable);
             return new Observation(State.INFERENCE_UNAVAILABLE, Reason.NO_RESPONSE, null);
         } catch (Exception invalid) {com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(OpenAiReadinessProbe.class.getName()),"OPEN_AI_READINESS_PROBE_FAILED",invalid); return error(); }

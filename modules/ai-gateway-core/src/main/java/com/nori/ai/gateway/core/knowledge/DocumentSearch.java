@@ -16,6 +16,9 @@ public interface DocumentSearch {
         public Round { semantic=List.copyOf(semantic);keyword=List.copyOf(keyword);identifier=List.copyOf(identifier);verified=List.copyOf(verified); }
     }
     Round search(VerifiedSystemScope scope,String query,List<String> targets,SearchSettings settings);
+    default Round search(VerifiedSystemScope scope,String query,String question,List<String> targets,SearchSettings settings,Set<String> objectKeys,com.nori.ai.gateway.core.job.CancellationToken cancellation) {
+        return search(scope,query,question,targets,settings);
+    }
     default Round search(VerifiedSystemScope scope,String query,String question,List<String> targets,SearchSettings settings) {
         return search(scope,query,targets,settings);
     }

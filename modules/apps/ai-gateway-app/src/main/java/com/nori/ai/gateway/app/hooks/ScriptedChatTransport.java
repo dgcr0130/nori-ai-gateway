@@ -42,4 +42,5 @@ public final class ScriptedChatTransport implements ChatTransport {
     }
 
     public ChatTransport delegate() { return live; }
+    @Override public ChatTransport rebind(ChatTransport actual) { return new ScriptedChatTransport(actual,scripts,counter); }
 }

@@ -37,7 +37,7 @@ public final class DocumentSynchronization {
                 var parents = new ArrayList<Parent>();
                 for (var parent : parsed.parents()) {
                     var children = new ArrayList<Child>();
-                    for (var child : parent.children()) children.add(new Child(child.id(), child.ordinal(), child.location(), child.header(), child.bodyMasked(), child.identifiers(), embed(child.header()+"\n"+child.bodyMasked(), dimension)));
+                    for (var child : parent.children()) children.add(new Child(child.id(), child.ordinal(), child.location(), child.header(), child.bodyMasked(), child.identifiers(), embed(scope,child.header()+"\n"+child.bodyMasked(), dimension)));
                     parents.add(new Parent(parent.id(), parent.location(), parent.header(), parent.bodyMasked(), parent.bodySha256(), children));
                 }
                 event(System.getLogger(getClass().getName()),INFO,"DOCUMENT_SYNC_OBJECT","system",scope.boundSystem(),"objectKey",key.key(),"size",key.size(),"revision",parsed.revision(),"operation",previous.isEmpty()?"NEW":previous.get().equals(parsed.revision())?"UNCHANGED":"UPDATED","blocks",parents.size(),"chunks",parents.stream().mapToInt(p->p.children().size()).sum(),"durationMs",(System.nanoTime()-documentStarted)/1_000_000);
@@ -52,7 +52,7 @@ public final class DocumentSynchronization {
             if (current && !answer.locations().isEmpty()) {
                 var permissions=new HashSet<String>();
                 for(var location:answer.locations())for(var document:documents)if(document.bucket().equals(location.bucket()) && document.objectKey().equals(location.objectKey()))permissions.addAll(document.permissions());
-                answers.add(new Answer(answer.id(), answer.questionMasked(), answer.locations(), permissions, embed(answer.questionMasked(), dimension)));
+                answers.add(new Answer(answer.id(), answer.questionMasked(), answer.locations(), permissions, embed(scope,answer.questionMasked(), dimension)));
             }
         }
         var bundle = new Bundle(UUID.randomUUID(), model, dimension, configSha, documents, answers);
@@ -67,8 +67,8 @@ public final class DocumentSynchronization {
         event(System.getLogger(getClass().getName()),INFO,"DOCUMENT_SYNC_COMPLETED","system",scope.boundSystem(),"documents",documents.size(),"answers",answers.size(),"durationMs",(System.nanoTime()-logStarted)/1_000_000);
         return bundle;
     }
-    private float[] embed(String text, int dimension) {
-        var values = inference.embed(List.of(text));
+    private float[] embed(VerifiedSystemScope scope,String text, int dimension) {
+        var values = inference.embed(List.of(text),com.nori.ai.gateway.core.job.InferenceCallContext.operation(scope.boundSystem().name(),com.nori.ai.gateway.core.job.InferenceCallContext.OwnerKind.INDEX,new com.nori.ai.gateway.core.job.CancellationToken(),com.nori.ai.gateway.core.job.InferenceCallContext.Purpose.INDEX_EMBEDDING));
         if (values == null || values.size() != 1 || values.getFirst() == null || values.getFirst().length != dimension || dimension < 1) throw invalidEmbedding();
         for (float value : values.getFirst()) if (!Float.isFinite(value)) throw invalidEmbedding();
         return values.getFirst();

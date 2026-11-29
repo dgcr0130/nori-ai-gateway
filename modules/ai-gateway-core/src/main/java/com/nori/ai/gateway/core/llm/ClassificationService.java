@@ -45,7 +45,7 @@ public final class ClassificationService {
             }
             return new BudgetExceeded(0);
         }
-        InferenceClient.ChatOutcome outcome;try(var observed=observer.open(request.jobId(),CallType.CLASSIFY,messages)){outcome=inference.chat(CallType.CLASSIFY,messages,policy.budget(CallType.CLASSIFY).requestMaxTokens(),request.cancellation(),output);}
+        InferenceClient.ChatOutcome outcome;try(var observed=observer.open(request.jobId(),CallType.CLASSIFY,messages)){outcome=inference.chatScoped(CallType.CLASSIFY,messages,policy.budget(CallType.CLASSIFY).requestMaxTokens(),InferenceCallContext.job(request.scope(),request.cancellation(),InferenceCallContext.Purpose.CLASSIFY),output);}
         Result result;
         if(outcome instanceof InferenceClient.BudgetExceeded)result=new BudgetExceeded(0);
         else if(outcome instanceof InferenceClient.CallFailed)result=new Unavailable(1);

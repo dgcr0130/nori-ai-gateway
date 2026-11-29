@@ -12,7 +12,7 @@ import static org.mockito.Mockito.*;
 
 class RuntimeConfigRegistryTest {
     private final RuntimeConfigRepository repository=mock(RuntimeConfigRepository.class);
-    private void stored(String id){String value="{}",hash=RuntimeConfigGenerator.hash(RuntimeConfigGenerator.bytes(Map.of()));when(repository.executionRevision(id)).thenReturn(new RuntimeConfigRepository.ExecutionRevision(value,hash,value,hash));when(repository.executionReferenced(id)).thenReturn(true);}
+    private void stored(String id){String value="{}",hash=RuntimeConfigGenerator.hash(RuntimeConfigGenerator.bytes(Map.of()));when(repository.executionRevision(id)).thenReturn(new RuntimeConfigRepository.ExecutionRevision(value,hash,value,hash));when(repository.executionObjectsReferenced(id)).thenReturn(true);}
     private JobExecution execution(String revision){return new JobExecution("job","owner",1,revision,1);}
     @Test void concurrentAndSequentialJobsReuseOneBundleUntilDurableReferencesEnd()throws Exception{
         stored("A");var made=new AtomicInteger();var bundle=mock(RuntimeConfigRegistry.Bundle.class);
@@ -20,7 +20,7 @@ class RuntimeConfigRegistryTest {
         try(var registry=new RuntimeConfigRegistry(repository,factory);var executor=Executors.newVirtualThreadPerTaskExecutor()){
             var barrier=new CyclicBarrier(5);var futures=new ArrayList<Future<?>>();for(int i=0;i<5;i++)futures.add(executor.submit(()->{barrier.await();try(var handle=registry.acquire(execution("A"))){assertThat(handle.bundle()).isSameAs(bundle);}return null;}));for(var future:futures)future.get();
             for(int i=0;i<5;i++)try(var handle=registry.acquire(execution("A"))){assertThat(handle.bundle()).isSameAs(bundle);}
-            assertThat(made).hasValue(1);verify(bundle,never()).close();when(repository.executionReferenced("A")).thenReturn(false);registry.evictUnused();verify(bundle,times(1)).close();assertThat(registry.referencedRevisions()).isZero();
+            assertThat(made).hasValue(1);verify(bundle,never()).close();when(repository.executionObjectsReferenced("A")).thenReturn(false);registry.evictUnused();verify(bundle,times(1)).close();assertThat(registry.referencedRevisions()).isZero();
         }verify(bundle,times(1)).close();
     }
     @Test void slowRevisionConstructionDoesNotBlockAnotherRevision()throws Exception{

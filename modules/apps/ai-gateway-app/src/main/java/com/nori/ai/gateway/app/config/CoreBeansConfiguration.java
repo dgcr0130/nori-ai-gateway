@@ -16,7 +16,7 @@ public class CoreBeansConfiguration {
     @Bean @org.springframework.context.annotation.Lazy
     com.nori.ai.gateway.core.feedback.FeedbackService feedbackService(com.nori.ai.gateway.core.feedback.FeedbackStore store,com.nori.ai.gateway.core.sanitize.ContentSanitizer sanitizer,com.nori.ai.gateway.core.knowledge.SearchLanguage language,
             org.springframework.beans.factory.ObjectProvider<com.nori.ai.gateway.core.port.InferenceClient> inference,com.nori.ai.gateway.app.knowledge.FeedbackKnowledge knowledge,org.springframework.beans.factory.ObjectProvider<com.nori.ai.gateway.app.job.recovery.ReadinessGate> readiness) {
-        return new com.nori.ai.gateway.core.feedback.FeedbackService(store,sanitizer,language,text->{if(!readiness.getObject().startupReady())throw new com.nori.ai.gateway.core.feedback.FeedbackFailure(503,"KNOWLEDGE_UNAVAILABLE");var client=inference.getIfAvailable();if(client==null)throw new com.nori.ai.gateway.core.feedback.FeedbackFailure(503,"KNOWLEDGE_UNAVAILABLE");var vectors=client.embed(List.of(text));if(vectors==null||vectors.size()!=1)throw new com.nori.ai.gateway.core.feedback.FeedbackFailure(503,"KNOWLEDGE_UNAVAILABLE");return vectors.getFirst();},knowledge::refresh);
+        return new com.nori.ai.gateway.core.feedback.FeedbackService(store,sanitizer,language,(scope,text)->{if(!readiness.getObject().startupReady())throw new com.nori.ai.gateway.core.feedback.FeedbackFailure(503,"KNOWLEDGE_UNAVAILABLE");var client=inference.getIfAvailable();if(client==null)throw new com.nori.ai.gateway.core.feedback.FeedbackFailure(503,"KNOWLEDGE_UNAVAILABLE");var vectors=client.embed(List.of(text),com.nori.ai.gateway.core.job.InferenceCallContext.operation(scope.boundSystem().name(),com.nori.ai.gateway.core.job.InferenceCallContext.OwnerKind.REVIEW,new com.nori.ai.gateway.core.job.CancellationToken(),com.nori.ai.gateway.core.job.InferenceCallContext.Purpose.REVIEW_EMBEDDING));if(vectors==null||vectors.size()!=1)throw new com.nori.ai.gateway.core.feedback.FeedbackFailure(503,"KNOWLEDGE_UNAVAILABLE");return vectors.getFirst();},knowledge::refresh);
     }
     @Bean com.nori.ai.gateway.core.knowledge.SearchSettings searchSettings(org.springframework.core.env.Environment env) {
         return new com.nori.ai.gateway.core.knowledge.SearchSettings(env.getProperty("ai.gateway.search.semanticCandidates",Integer.class,20),env.getProperty("ai.gateway.search.keywordCandidates",Integer.class,20),
@@ -39,10 +39,13 @@ public class CoreBeansConfiguration {
         return new com.nori.ai.gateway.core.knowledge.DocumentSearch() {
           public Round search(com.nori.ai.gateway.core.scope.VerifiedSystemScope scope,String query,List<String> targets,com.nori.ai.gateway.core.knowledge.SearchSettings settings){return search(scope,query,query,targets,settings);}
           @Override public Round search(com.nori.ai.gateway.core.scope.VerifiedSystemScope scope,String query,String question,List<String> targets,com.nori.ai.gateway.core.knowledge.SearchSettings settings) {
+            return search(scope,query,question,targets,settings,Set.of(),new com.nori.ai.gateway.core.job.CancellationToken());
+          }
+          @Override public Round search(com.nori.ai.gateway.core.scope.VerifiedSystemScope scope,String query,String question,List<String> targets,com.nori.ai.gateway.core.knowledge.SearchSettings settings,Set<String> objectKeys,com.nori.ai.gateway.core.job.CancellationToken cancellation) {
             var state=store.searchState(scope);
             if(state.isEmpty())return new com.nori.ai.gateway.core.knowledge.DocumentSearch.Round(List.of(),List.of(),List.of(),List.of());
             var inputs=query.equals(question)?List.of(query):List.of(query,question);
-            var vectors=inference.embed(inputs);
+            var vectors=inference.embed(inputs,com.nori.ai.gateway.core.job.InferenceCallContext.job(scope,cancellation,com.nori.ai.gateway.core.job.InferenceCallContext.Purpose.QUERY_EMBEDDING));
             if(vectors==null||vectors.size()!=inputs.size()||vectors.stream().anyMatch(vector->vector==null||vector.length!=state.get().dimension()))
                 throw new com.nori.ai.gateway.core.port.InferenceClient.EmbeddingFailed(com.nori.ai.gateway.core.port.InferenceClient.FailureReason.EMPTY_RESPONSE,null);
             for(var vector:vectors)for(float value:vector)if(!Float.isFinite(value))throw new com.nori.ai.gateway.core.port.InferenceClient.EmbeddingFailed(com.nori.ai.gateway.core.port.InferenceClient.FailureReason.EMPTY_RESPONSE,null);

@@ -78,7 +78,7 @@ public final class RuntimeWorkflowFactory implements RuntimeConfigRegistry.Facto
         RevisionInferenceRuntime runtime=null;Optional<ClassificationService> classifier=Optional.empty();Optional<ComposerService> composer=Optional.empty();Optional<WorkflowGrounding> grounding=Optional.empty();
         try{
             if("enabled".equals(env.getProperty("ai.gateway.inference.mode"))){
-                runtime=new RevisionInferenceRuntime(env,bean(GenerationSemaphore.class),(transport,counter)->optional(com.nori.ai.gateway.app.hooks.LlmScriptRegistry.class).<com.nori.ai.gateway.integration.inference.ChatTransport>map(scripts->new com.nori.ai.gateway.app.hooks.ScriptedChatTransport(transport,scripts,counter)).orElse(transport));var inf=runtime.client;var policy=runtime.settings.policy();var counter=runtime.counter;var tokenizer=runtime.tokenizer;
+                runtime=new RevisionInferenceRuntime(env,bean(GenerationSemaphore.class),(transport,counter)->optional(com.nori.ai.gateway.app.hooks.LlmScriptRegistry.class).<com.nori.ai.gateway.integration.inference.ChatTransport>map(scripts->new com.nori.ai.gateway.app.hooks.ScriptedChatTransport(transport,scripts,counter)).orElse(transport),revision,optional(InferencePermitPort.class).orElse(null));var inf=runtime.client;var policy=runtime.settings.policy();var counter=runtime.counter;var tokenizer=runtime.tokenizer;
                 var observer=optional(LlmCallObserver.class).orElse(LlmCallObserver.NONE);
                 var llmAudit=new LlmCallAuditRecorder(audit,runtime.settings.generationModel(),Map.of(CallType.CLASSIFY,"classify-v4",CallType.COMPOSER,"compose-v1"));
                 classifier=Optional.of(new ClassificationService(inf,policy,tokenizer::countText,counter,expiry,observer,llmAudit,(String)resources.get("classify"),history));
@@ -95,7 +95,7 @@ public final class RuntimeWorkflowFactory implements RuntimeConfigRegistry.Facto
             var workflow=(com.nori.ai.gateway.core.job.WorkflowExecutor)application.getAutowireCapableBeanFactory().initializeBean(adapter,"runtimeWorkflow-"+revision);
             var finalRuntime=runtime;var finalClassifier=classifier;
             var mode=com.nori.ai.gateway.core.job.InferenceMode.valueOf(env.getRequiredProperty("ai.gateway.inference.mode").toUpperCase(java.util.Locale.ROOT));
-            return new RuntimeConfigRegistry.Bundle(){public GatewaySystemsProperties systems(){return systems;}public Optional<ClassificationService> classifier(){return finalClassifier;}public com.nori.ai.gateway.core.job.InferenceMode mode(){return mode;}public com.nori.ai.gateway.core.job.WorkflowExecutor workflow(){return workflow;}public void close(){if(finalRuntime!=null)finalRuntime.close();}};
+            return new RuntimeConfigRegistry.Bundle(){public GatewaySystemsProperties systems(){return systems;}public Optional<ClassificationService> classifier(){return finalClassifier;}public com.nori.ai.gateway.core.job.InferenceMode mode(){return mode;}public com.nori.ai.gateway.core.job.WorkflowExecutor workflow(){return workflow;}public Optional<InferenceClient> inference(){return finalRuntime==null?Optional.empty():Optional.of(finalRuntime.client);}public void close(){if(finalRuntime!=null)finalRuntime.close();}};
         }catch(RuntimeException failure){if(runtime!=null)runtime.close();throw failure;}
     }
 }

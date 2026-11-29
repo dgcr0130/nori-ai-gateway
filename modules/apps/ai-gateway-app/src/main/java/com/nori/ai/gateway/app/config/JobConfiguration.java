@@ -74,5 +74,5 @@ public class JobConfiguration {
     }
     @Bean JobTimeoutSweeper jobTimeoutSweeper(QueueJobRepository queue,JobTerminalCommitter terminal,SlotLedger slots,CapacityProfile capacity,Clock clock,Optional<PausePointRegistry> pauses,ReadinessGate gate){return new JobTimeoutSweeper(queue,terminal,slots,capacity,clock,pauses,gate);}
     @Bean JobCancellationService jobCancellationService(JobRepository jobs,JobTerminalCommitter terminal,SlotLedger slots){return new JobCancellationService(jobs,terminal,slots);}
-    @Bean HealthIndicator recoveryHealthIndicator(ReadinessGate gate){return ()->gate.ready()?Health.up().build():Health.down().build();}
+    @Bean HealthIndicator recoveryHealthIndicator(ReadinessGate gate){return ()->gate.apiReady()?Health.up().build():Health.down().build();}
 }

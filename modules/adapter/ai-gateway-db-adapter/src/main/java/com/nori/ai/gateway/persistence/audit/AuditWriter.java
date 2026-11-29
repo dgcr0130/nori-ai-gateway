@@ -41,6 +41,7 @@ public final class AuditWriter {
     }
     /** LLM_CALL 의 versions. 모델·Prompt 식별자는 허용 목록의 닫힌 형식(따옴표·역슬래시 없음)이다. */
     static String versions(AuditEvent.LlmCall call) {
+        if(call!=null&&call.callMetadata()!=null){var metadata=call.callMetadata();var values=new java.util.LinkedHashMap<String,Object>();values.put("model",call.model());values.put("prompt",call.promptVersion());values.put("configRevision",metadata.configRevision());values.put("modelProfile",metadata.modelProfile());values.put("modelRevision",metadata.modelRevision());if(metadata.callId()!=null){values.put("callId",metadata.callId().toString());values.put("endpoint",metadata.endpoint());values.put("physicalGroup",metadata.physicalGroup());}return com.nori.ai.gateway.core.registry.SchemaContracts.JSON.writeValueAsString(values);}
         return call == null ? null : "{\"model\":\"" + call.model() + "\",\"prompt\":\"" + call.promptVersion() + "\"}";
     }
     /** LLM_CALL 의 reduction: 적용한 축소 단계 번호와 단계별 전후 입력 토큰 수(원문 없음). 단계가 없으면 빈 배열이다. */

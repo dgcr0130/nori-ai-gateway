@@ -36,6 +36,13 @@ class InferenceReadinessServiceTest {
             next.set(new OpenAiReadinessProbe.Observation(OpenAiReadinessProbe.State.READY,OpenAiReadinessProbe.Reason.NONE,3));
             assertThat(service.refresh().alerts()).isEmpty();assertThat(service.ready()).isTrue();assertThat(service.admissionBlock()).isEmpty();
             assertThat(service.snapshot().embeddingDimension()).isEqualTo(3);
+            var identity=new InferenceReadinessService.RevisionIdentity("target","generation-profile","b".repeat(64),"embedding-profile","c".repeat(64));
+            var boundObservation=new AtomicReference<>(new OpenAiReadinessProbe.Observation(OpenAiReadinessProbe.State.BUSY,OpenAiReadinessProbe.Reason.NONE,null));
+            service.revisionSource(identity,boundObservation::get);assertThat(service.ready()).isFalse();assertThat(service.admissionBlock()).contains(com.nori.ai.gateway.core.result.AdmissionErrorCode.INFERENCE_UNAVAILABLE);
+            assertThat(service.refresh().embeddingDimension()).isEqualTo(3);
+            service.overrideSource(null);service.refresh();assertThat(service.ready()).isFalse();assertThat(service.snapshot().identity()).isNull();
+            boundObservation.set(new OpenAiReadinessProbe.Observation(OpenAiReadinessProbe.State.READY,OpenAiReadinessProbe.Reason.NONE,7));
+            assertThat(service.refresh().embeddingDimension()).isEqualTo(7);assertThat(service.snapshot().identity()).isEqualTo(identity);assertThat(service.ready()).isTrue();
             service.stop();
         }
     }

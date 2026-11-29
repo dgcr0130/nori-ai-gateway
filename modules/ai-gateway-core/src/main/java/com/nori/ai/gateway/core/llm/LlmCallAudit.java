@@ -23,7 +23,8 @@ public interface LlmCallAudit {
      * {@code status}·{@code errorCode} 는 그 시도의 결과다(SUCCESS, 또는 FAILED + 그 시도에서 정해진 고정 코드).
      */
     record Attempt(VerifiedSystemScope scope, String conversationId, String jobId, CallType callType, boolean sent, int inputTokens, int maxTokens,
-                   Integer promptTokens, Integer completionTokens, long latencyMs, ResultStatus status, ErrorCode errorCode, List<PromptReducer.Step> reduction) {
+                   Integer promptTokens, Integer completionTokens, long latencyMs, ResultStatus status, ErrorCode errorCode, List<PromptReducer.Step> reduction,InferenceClient.CallMetadata callMetadata) {
+        public Attempt(VerifiedSystemScope scope,String conversationId,String jobId,CallType callType,boolean sent,int inputTokens,int maxTokens,Integer promptTokens,Integer completionTokens,long latencyMs,ResultStatus status,ErrorCode errorCode,List<PromptReducer.Step> reduction){this(scope,conversationId,jobId,callType,sent,inputTokens,maxTokens,promptTokens,completionTokens,latencyMs,status,errorCode,reduction,null);}
         public Attempt {
             Objects.requireNonNull(scope, "scope"); Objects.requireNonNull(jobId, "jobId"); Objects.requireNonNull(callType, "callType");
             Objects.requireNonNull(status, "status"); reduction = List.copyOf(reduction);
@@ -40,10 +41,10 @@ public interface LlmCallAudit {
         return switch (outcome) {
             case InferenceClient.BudgetExceeded exceeded -> new Attempt(scope, conversationId, jobId, type, false, exceeded.count(), maxTokens, null, null, 0,
                 ResultStatus.FAILED, ErrorCode.INPUT_BUDGET_EXCEEDED, reduction);
-            case InferenceClient.CallFailed failed -> new Attempt(scope, conversationId, jobId, type, failed.reason() != InferenceClient.FailureReason.INTERRUPTED, failed.inputTokens(), maxTokens,
-                null, null, failed.latency().toMillis(), ResultStatus.FAILED, ErrorCode.LLM_UNAVAILABLE, reduction);
+            case InferenceClient.CallFailed failed -> new Attempt(scope, conversationId, jobId, type, failed.callMetadata()!=null?failed.callMetadata().sent():failed.reason()!=InferenceClient.FailureReason.INTERRUPTED&&failed.reason()!=InferenceClient.FailureReason.BUSY, failed.inputTokens(), maxTokens,
+                null, null, failed.latency().toMillis(), ResultStatus.FAILED, ErrorCode.LLM_UNAVAILABLE, reduction,failed.callMetadata());
             case InferenceClient.Completed completed -> new Attempt(scope, conversationId, jobId, type, true, completed.inputTokens(), maxTokens, completed.promptTokens(),
-                completed.completionTokens(), completed.latency().toMillis(), answerFailure == null ? ResultStatus.SUCCESS : ResultStatus.FAILED, answerFailure, reduction);
+                completed.completionTokens(), completed.latency().toMillis(), answerFailure == null ? ResultStatus.SUCCESS : ResultStatus.FAILED, answerFailure, reduction,completed.callMetadata());
         };
     }
 }

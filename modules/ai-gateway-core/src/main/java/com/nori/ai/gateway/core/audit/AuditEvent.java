@@ -24,7 +24,8 @@ public record AuditEvent(VerifiedSystemScope scope, AuditEventType eventType, St
      * {@code model}·{@code promptVersion} 은 배포 설정의 식별자다.
      */
     public record LlmCall(CallType callType, boolean sent, int inputTokens, int maxTokens, Integer promptTokens, Integer completionTokens,
-                          List<PromptReducer.Step> reduction, String model, String promptVersion) {
+                          List<PromptReducer.Step> reduction, String model, String promptVersion,com.nori.ai.gateway.core.port.InferenceClient.CallMetadata callMetadata) {
+        public LlmCall(CallType callType,boolean sent,int inputTokens,int maxTokens,Integer promptTokens,Integer completionTokens,List<PromptReducer.Step> reduction,String model,String promptVersion){this(callType,sent,inputTokens,maxTokens,promptTokens,completionTokens,reduction,model,promptVersion,null);}
         public LlmCall {
             Objects.requireNonNull(callType, "callType"); reduction = List.copyOf(reduction);
         }

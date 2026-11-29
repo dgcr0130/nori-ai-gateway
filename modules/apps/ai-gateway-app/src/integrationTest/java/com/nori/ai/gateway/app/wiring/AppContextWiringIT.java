@@ -118,13 +118,16 @@ class AppContextWiringIT extends StackContextSupport {
         assertThat(context.getBean(DispatchInjectionSeam.class)).isExactlyInstanceOf(DispatchInjectionSeam.NoOp.class);
         assertThat(context.getBeansOfType(ToolExecutor.class).values()).extracting(ToolExecutor::toolKind).containsExactlyInAnyOrder(ToolKind.BUSINESS,ToolKind.LOG,ToolKind.TRACE,ToolKind.GIT);
         var loader=context.getBean(ManifestLoader.class);var manifests=context.getBean(CapabilityRegistry.class).all();
-        assertThat(manifests).hasSize(7);assertThat(manifests).extracting(CapabilityManifest::capabilityId).contains("tc.eqp.readRegistration");
+        assertThat(manifests).extracting(CapabilityManifest::capabilityId).containsExactlyInAnyOrder("tc.eqp.getConnectionState","tc.eqp.readRegistration","tc.eqp.getOperationalSnapshot","tc.model.read","tc.auth.myPermissions","tc.model.flows","tc.demo.scenarios","tc.dlq.list","tc.commLogs.search","logs.search","trace.search");
+        assertThat(manifests).allSatisfy(m->assertThat(m.ownerSystem()).isEqualTo(OwnerSystem.TC));
         var now=Instant.now();var scope=new VerifiedSystemScope(OwnerSystem.TC,"service",new ActorRef("actor"),"actor",Set.of("EQP_READ","DLQ_READ","MODEL_READ","AI_LOG_READ","AI_TRACE_READ","AI_CODE_READ","AI_DOC_READ"),"digest",now.minusSeconds(1),now.plusSeconds(60),"request");
         var registry=context.getBean(CapabilityRegistry.class);var view=registry.view(scope);
         assertThat(view.ownerSystem()).isEqualTo(scope.boundSystem());
         var snapshot=manifests.stream().filter(m -> m.capabilityId().equals("tc.eqp.getOperationalSnapshot")).findFirst().orElseThrow();
         assertThat(view.find(snapshot.capabilityId())).contains(snapshot);
-        assertThat(view.capabilities()).hasSize(6).allSatisfy(m -> {
+        assertThat(view.capabilities()).extracting(CapabilityManifest::capabilityId).containsExactlyInAnyOrder("tc.eqp.getConnectionState","tc.eqp.readRegistration","tc.eqp.getOperationalSnapshot","tc.model.read","tc.auth.myPermissions","tc.model.flows","tc.dlq.list","logs.search","trace.search");
+        assertThat(view.find("tc.demo.scenarios")).isEmpty();assertThat(view.find("tc.commLogs.search")).isEmpty();
+        assertThat(view.capabilities()).allSatisfy(m -> {
             assertThat(m.ownerSystem()).isEqualTo(scope.boundSystem());assertThat(m.availability()).isEqualTo(Availability.IMPLEMENTED);
             assertThat(context.getBean(ContractVersionPolicy.class).accepts(m.contractVersion(),m.schemaDigest())).isTrue();
         });
@@ -201,9 +204,9 @@ class AppContextWiringIT extends StackContextSupport {
         try (var connection = database.connection(database.user()); var statement = connection.createStatement()) {
             String latest;
             try (var rows = statement.executeQuery("SELECT version FROM gw_flyway.flyway_schema_history WHERE success AND version IS NOT NULL ORDER BY installed_rank DESC LIMIT 1")) {
-                assertThat(rows.next()).isTrue(); latest = rows.getString(1); assertThat(latest).isEqualTo("8");
+                assertThat(rows.next()).isTrue(); latest = rows.getString(1); assertThat(latest).isEqualTo("11");
             }
-            try (var update = connection.prepareStatement("UPDATE gw_flyway.flyway_schema_history SET version = '10' WHERE version = ?")) { update.setString(1,latest); assertThat(update.executeUpdate()).isEqualTo(1); }
+            try (var update = connection.prepareStatement("UPDATE gw_flyway.flyway_schema_history SET version = '999' WHERE version = ?")) { update.setString(1,latest); assertThat(update.executeUpdate()).isEqualTo(1); }
         }
         LaterRunner.invocations = 0;
         assertThatThrownBy(() -> startApplication(LaterRunner.class)).hasMessage("스키마 버전이 애플리케이션과 일치하지 않습니다");
@@ -242,7 +245,7 @@ class AppContextWiringIT extends StackContextSupport {
         startApplication();
         assertThat(context.getBeansOfType(org.flywaydb.core.Flyway.class)).isEmpty();
         assertThat(context.getBean(org.springframework.jdbc.core.simple.JdbcClient.class).sql("SELECT version FROM gw_flyway.flyway_schema_history WHERE success AND version IS NOT NULL ORDER BY installed_rank")
-            .query(String.class).list()).containsExactly("1","2","3","3.1","4","5","7","8");
+            .query(String.class).list()).containsExactly("1","2","3","3.1","4","5","7","8","9","10","11");
     }
 
     // ---- P14 Source 생산 조립: 같은 Registrar·factory에 명시 snapshot을 공급한다(운영 classpath 파일·전역 cache·env override 없음) ----

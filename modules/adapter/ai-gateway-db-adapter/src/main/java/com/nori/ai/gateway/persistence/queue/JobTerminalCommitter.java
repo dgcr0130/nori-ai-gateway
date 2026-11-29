@@ -107,6 +107,8 @@ public final class JobTerminalCommitter {
                 .param("result",spec.resultStatus()==null?null:jobId).param("id",jobId).update();
             if (updated==0) return false;
             new RuntimeReservationRepository(jdbc).release(jobId);
+            // Job 종결은 늦은 sender/원격 연산의 종료 근거가 아닙니다. 추론 점유와 최소 참조를 보존합니다.
+            jdbc.sql("UPDATE gw.inference_call SET state='HELD_UNKNOWN',updated_at=clock_timestamp() WHERE job_id=:id AND held_count=1 AND state IN ('RESERVED','ARMED')").param("id",jobId).update();
             if (spec.resultStatus()!=null) jdbc.sql("INSERT INTO gw.result(job_id,owner_system,status,error_code,payload,result_source_deps,created_at) VALUES (:id,:owner,:status,:error,CAST(:payload AS jsonb),CAST(:deps AS jsonb),:now)")
                 .param("id",jobId).param("owner",row[0]).param("status",spec.resultStatus().name()).param("error",spec.errorCode()==null?null:spec.errorCode().name())
                 .param("payload",encode(spec.resultPayload())).param("deps",encode(spec.resultSourceDeps())).param("now",Timestamp.from(now)).update();

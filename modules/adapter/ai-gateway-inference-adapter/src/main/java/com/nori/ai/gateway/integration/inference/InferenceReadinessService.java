@@ -35,12 +35,18 @@ public final class InferenceReadinessService implements InferenceReadiness, Smar
     private static final Set<State> GRACE_ALERT = EnumSet.of(State.MODEL_LOADING, State.INFERENCE_UNAVAILABLE);
     private static final System.Logger LOG = System.getLogger(InferenceReadinessService.class.getName());
 
-    public record Snapshot(State state, Reason reason, Instant since, Integer embeddingDimension, Set<State> alerts) {
+    public record RevisionIdentity(String configRevision,String generationProfile,String generationRevision,String embeddingProfile,String embeddingRevision){
+        public RevisionIdentity{for(String value:java.util.List.of(configRevision,generationProfile,generationRevision,embeddingProfile,embeddingRevision))if(!value.matches("[A-Za-z0-9_.:-]{1,256}"))throw new IllegalArgumentException("준비 관측 식별자가 잘못되었습니다");}
+    }
+    private record RevisionSource(RevisionIdentity identity,Supplier<Observation> source){}
+    public record Snapshot(State state, Reason reason, Instant since, Integer embeddingDimension, Set<State> alerts,RevisionIdentity identity) {
+        public Snapshot(State state,Reason reason,Instant since,Integer embeddingDimension,Set<State> alerts){this(state,reason,since,embeddingDimension,alerts,null);}
         public Snapshot { alerts = Set.copyOf(alerts); }
     }
 
     private final OpenAiReadinessProbe probe;
     private final Clock clock;
+    private final AtomicReference<RevisionSource> revisionSource = new AtomicReference<>();
     private final AtomicReference<Supplier<Observation>> override = new AtomicReference<>();
     private volatile Snapshot current;
     private ScheduledExecutorService scheduler;
@@ -58,9 +64,12 @@ public final class InferenceReadinessService implements InferenceReadiness, Smar
 
     /** 한 번 확인하고 상태·경보를 갱신한다. 주기 실행과 verify readiness stub hook 이 같은 경로를 쓴다. */
     public synchronized Snapshot refresh() {
-        var source = override.get();
-        return record(source == null ? probe.probe() : source.get());
+        var source=override.get();if(source!=null)return record(source.get(),null,false);
+        var revision=revisionSource.get();return revision==null?record(probe.probe(),null,true):record(revision.source().get(),revision.identity(),false);
     }
+
+    /** P08 활성 포인터 소비자가 참조 수명을 지키는 현재 revision 관측을 공급합니다. 갱신 직후 refresh로 준비 상태를 대사합니다. */
+    public void revisionSource(RevisionIdentity identity,Supplier<Observation> source){revisionSource.set(new RevisionSource(Objects.requireNonNull(identity),Objects.requireNonNull(source)));}
 
     /**
      * verify readiness stub hook 전용: 다음 확인부터 실제 endpoint 대신 고정 준비 관측값을 판정한다.
@@ -68,21 +77,22 @@ public final class InferenceReadinessService implements InferenceReadiness, Smar
      */
     public void overrideSource(Supplier<Observation> source) { override.set(source); }
 
-    private Snapshot record(Observation observation) {
+    private Snapshot record(Observation observation,RevisionIdentity identity,boolean boot) {
+        if(observation.state()==State.BUSY)return current;
         Instant now = clock.instant();
         Snapshot previous = current;
-        Instant since = previous.state() == observation.state() ? previous.since() : now;
+        Instant since = previous.state() == observation.state()&&Objects.equals(previous.identity(),identity) ? previous.since() : now;
         EnumSet<State> alerts = EnumSet.noneOf(State.class);
         if (observation.state() != State.READY) {
             alerts.addAll(previous.alerts());
             if (GRACE_ALERT.contains(observation.state()) && Duration.between(since, now).compareTo(ALERT_GRACE) > 0) alerts.add(observation.state());
         }
-        current = new Snapshot(observation.state(), observation.reason(), since, observation.embeddingDimension(), alerts);
+        current = new Snapshot(observation.state(), observation.reason(), since, observation.embeddingDimension(), alerts,identity);
         if (previous.state() != observation.state() || previous.reason() != observation.reason())
             LOG.log(System.Logger.Level.INFO, "INFERENCE_READINESS_" + observation.state() + (observation.reason() == Reason.NONE ? "" : "_" + observation.reason()));
         for (State raised : alerts) if (!previous.alerts().contains(raised)) LOG.log(System.Logger.Level.WARNING, "INFERENCE_ALERT_RAISED_" + raised);
         if (!previous.alerts().isEmpty() && alerts.isEmpty()) LOG.log(System.Logger.Level.INFO, "INFERENCE_ALERT_CLEARED");
-        if(previous.state()!=current.state()||previous.reason()!=current.reason())com.nori.ai.gateway.core.logging.DiagnosticLog.event(LOG,System.Logger.Level.INFO,"INFERENCE_READINESS_CHANGED","models",probe.modelNames(),"previous",previous.state(),"state",current.state(),"reason",current.reason(),"embeddingDimension",current.embeddingDimension());
+        if(previous.state()!=current.state()||previous.reason()!=current.reason()||!Objects.equals(previous.identity(),identity))com.nori.ai.gateway.core.logging.DiagnosticLog.event(LOG,System.Logger.Level.INFO,"INFERENCE_READINESS_CHANGED","models",boot?probe.modelNames():null,"configRevision",identity==null?null:identity.configRevision(),"generationProfile",identity==null?null:identity.generationProfile(),"generationRevision",identity==null?null:identity.generationRevision(),"embeddingProfile",identity==null?null:identity.embeddingProfile(),"embeddingRevision",identity==null?null:identity.embeddingRevision(),"previous",previous.state(),"state",current.state(),"reason",current.reason(),"embeddingDimension",current.embeddingDimension());
         return current;
     }
 
@@ -90,16 +100,16 @@ public final class InferenceReadinessService implements InferenceReadiness, Smar
         try { refresh(); }
         catch (RuntimeException failure) {com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(InferenceReadinessService.class.getName()),"INFERENCE_READINESS_SERVICE_FAILED",failure);
             // 판정 자체가 실패해도 주기를 멈추지 않고 fail-closed 로 기록한다.
-            synchronized (this) { record(new Observation(State.INFERENCE_UNAVAILABLE, Reason.ENDPOINT_ERROR, null)); }
+            synchronized (this) { var binding=revisionSource.get();record(new Observation(State.INFERENCE_UNAVAILABLE, Reason.ENDPOINT_ERROR, null),binding==null?null:binding.identity(),binding==null&&override.get()==null); }
         }
     }
 
-    @Override public boolean ready() { return current.state() == State.READY; }
+    @Override public boolean ready() { var snapshot=current;var binding=revisionSource.get();return snapshot.state()==State.READY&&(binding==null||Objects.equals(snapshot.identity(),binding.identity())); }
     public Snapshot snapshot() { return current; }
     /** READY가 아니면 그 상태 이름의 접수 거절 errorCode를 반환합니다. */
     public Optional<AdmissionErrorCode> admissionBlock() {
         State state = current.state();
-        return state == State.READY ? Optional.empty() : Optional.of(AdmissionErrorCode.valueOf(state.name()));
+        return ready()?Optional.empty():Optional.of(state==State.READY?AdmissionErrorCode.INFERENCE_UNAVAILABLE:AdmissionErrorCode.valueOf(state.name()));
     }
 
     @Override public synchronized void start() {

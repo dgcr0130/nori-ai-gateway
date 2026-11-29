@@ -24,8 +24,14 @@ public final class RuntimeTestSnapshots {
             }
         }
         gateway.put("capacity",Map.of("maxRunningJobs",n,"maxQueuedJobs",q,"queueWaitLimit",wait+"s","jobLifetimeLimit",lifetime+"s"));
+        var limits=new HashMap<String,Long>();
+        if(com.nori.ai.gateway.integration.inference.ModelProfileSettings.selected(context.getEnvironment())!=null){
+            gateway.remove("llm");gateway.put("inference",org.springframework.boot.context.properties.bind.Binder.get(context.getEnvironment()).bind("ai.gateway.inference",org.springframework.boot.context.properties.bind.Bindable.mapOf(String.class,Object.class)).orElseThrow(()->new IllegalStateException("시험 프로필이 없습니다")));
+            var profile=com.nori.ai.gateway.integration.inference.ModelProfileSettings.document(context.getEnvironment());profile.resourceGroups().forEach((key,group)->limits.put("GROUP:"+key,group.maxConcurrentRequests().longValue()));
+            for(var role:List.of(profile.generation(),profile.embedding()))for(var endpoint:role.endpoints())limits.put("ENDPOINT:"+endpoint.id(),endpoint.maxConcurrentRequests().longValue());
+        }
         String document=SchemaContracts.canonicalize(SchemaContracts.JSON.writeValueAsString(gateway));String hash=AnswerSnapshot.sha(document),relay="c".repeat(64);
-        repo.prepare(new RuntimeConfigRepository.Revision(id,hash,document,"fixture","pipeline","job","commit",hash,relay,hash,hash,"fixture-v2",n,n+q,wait,lifetime));
+        repo.prepare(new RuntimeConfigRepository.Revision(id,hash,document,"fixture","pipeline","job","commit",hash,relay,hash,hash,"fixture-v2",n,n+q,wait,lifetime,limits));
         context.getBean(RuntimeConfigRegistry.class).prepare(id);return id;
     }
     public static void activate(ConfigurableApplicationContext context,long n,long q){

@@ -53,6 +53,9 @@ public abstract class StackContextSupport {
         @org.springframework.context.annotation.Bean
         static org.springframework.beans.factory.config.BeanFactoryPostProcessor isolateMonitoringClients(org.springframework.core.env.Environment environment) {
             return beans -> {
+                // 기존 LLM_STUB/전송 회귀는 명시적 legacy 대역입니다. 전역 추론권은 P04의 profile+실제 PG 시험이 검증합니다.
+                var definitions=(org.springframework.beans.factory.support.BeanDefinitionRegistry)beans;
+                if(environment.containsProperty("ai.gateway.llm.baseUrl")&&!environment.containsProperty("ai.gateway.inference.generation.modelProfile")&&definitions.containsBeanDefinition("inferencePermitPort"))definitions.removeBeanDefinition("inferencePermitPort");
                 if (environment.getProperty("aigw.test.production-source-clients", Boolean.class, false)) return;
                 var registry = (org.springframework.beans.factory.support.BeanDefinitionRegistry) beans;
                 for (String name : List.of("lokiSourceHttpClient", "lokiLogConnector", "lokiProbeFactory", "tempoSourceHttpClient", "tempoTraceConnector", "sourceReadAccess", "sourceObservability")) {
@@ -86,6 +89,7 @@ public abstract class StackContextSupport {
             "ai.gateway.inference.mode","disabled"));
         properties.putAll(Map.of("spring.datasource.url",database.jdbcUrl(),"spring.datasource.username",database.user(),"spring.datasource.password",database.passwordFor(database.user())));
         properties.putAll(extraApplicationProperties());
+        if(properties.containsKey("ai.gateway.inference.generation.modelProfile"))properties.keySet().removeIf(key->key.startsWith("ai.gateway.llm."));
         properties.put("aigw.test.production-source-clients", productionSourceClients());
         if (applicationType() == WebApplicationType.SERVLET) { properties.put("server.address","127.0.0.1"); properties.put("server.port",0); }
         var arguments = new java.util.ArrayList<>(List.of(

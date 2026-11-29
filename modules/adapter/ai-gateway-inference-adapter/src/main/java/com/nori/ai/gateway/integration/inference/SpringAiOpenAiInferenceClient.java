@@ -20,14 +20,15 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
  * 공개 실패는 기존 클래스명 계약을 유지하고, 진단 로그에는 자격 값을 가린 메시지·본문·스택을 남깁니다.
  */
 @ConditionalOnProperty(name = "ai.gateway.inference.mode", havingValue = "enabled")
-public final class SpringAiOpenAiInferenceClient implements InferenceClient {
+public final class SpringAiOpenAiInferenceClient implements InferenceClient,AutoCloseable {
+    private DurableInferenceRouting routing;
     private final ChatTransport transport;
     private final OpenAiEmbeddingModel embeddings;
     private final PreCallBudgetAssert budget;
     private final TruncationDetector truncation;
     private final GenerationSemaphore generation;
     private Duration requestTimeout = Duration.ofSeconds(60);
-    private Integer embeddingDimension;
+    private final java.util.concurrent.atomic.AtomicInteger embeddingDimension=new java.util.concurrent.atomic.AtomicInteger();
     private InferenceEndpointConfig endpoint;
     private com.nori.ai.gateway.core.llm.EmbeddingProfile embeddingProfile;
     private static final System.Logger LOG=System.getLogger(SpringAiOpenAiInferenceClient.class.getName());
@@ -47,11 +48,31 @@ public final class SpringAiOpenAiInferenceClient implements InferenceClient {
         requestTimeout = endpoint.settings().requestTimeout();this.endpoint=endpoint;
     }
 
-    @org.springframework.beans.factory.annotation.Autowired
     public SpringAiOpenAiInferenceClient(ChatTransport transport,OpenAiEmbeddingModel embeddings,PreCallBudgetAssert budget,
             TruncationDetector truncation,GenerationSemaphore generation,InferenceEndpointConfig endpoint,org.springframework.core.env.Environment environment) {
         this(transport,embeddings,budget,truncation,generation,endpoint);
         var selected=ModelProfileSettings.selected(environment);embeddingProfile=selected==null?null:selected.embedding();
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public SpringAiOpenAiInferenceClient(ChatTransport transport,OpenAiEmbeddingModel embeddings,PreCallBudgetAssert budget,
+            TruncationDetector truncation,GenerationSemaphore generation,InferenceEndpointConfig endpoint,org.springframework.core.env.Environment environment,
+            org.springframework.beans.factory.ObjectProvider<com.nori.ai.gateway.core.port.InferencePermitPort> permits) {
+        this(transport,embeddings,budget,truncation,generation,endpoint,environment);
+        var port=permits.getIfAvailable();
+        if(port!=null)routing=new DurableInferenceRouting(environment,null,port,budget,truncation,transport::rebind);
+    }
+
+    void durable(org.springframework.core.env.Environment environment,String revision,com.nori.ai.gateway.core.port.InferencePermitPort permits) {
+        routing=new DurableInferenceRouting(environment,revision,permits,budget,truncation,transport::rebind);
+    }
+    @Override public void close(){if(routing!=null)routing.close();}
+    public java.util.Optional<OpenAiReadinessProbe.Observation> prepareModels(){return routing==null?java.util.Optional.empty():java.util.Optional.of(routing.prepare());}
+    public java.util.Optional<OpenAiReadinessProbe.Observation> prepareModels(com.nori.ai.gateway.core.job.CancellationToken operation){return routing==null?java.util.Optional.empty():java.util.Optional.of(routing.prepare(operation));}
+    void embeddingProfile(com.nori.ai.gateway.core.llm.EmbeddingProfile profile){embeddingProfile=profile;}
+
+    @Override public ChatOutcome chatScoped(CallType type,List<ChatMessage> messages,int maxTokens,com.nori.ai.gateway.core.job.InferenceCallContext context,com.nori.ai.gateway.core.llm.StructuredOutput output) {
+        return routing==null?chat(type,messages,maxTokens,context.cancellation(),output):routing.chatScoped(type,messages,maxTokens,context,output);
     }
 
     @Override public ChatOutcome chat(CallType type, List<ChatMessage> messages, int maxTokens) {
@@ -64,6 +85,7 @@ public final class SpringAiOpenAiInferenceClient implements InferenceClient {
 
     @Override public ChatOutcome chat(CallType type, List<ChatMessage> messages, int maxTokens, com.nori.ai.gateway.core.job.CancellationToken cancellation,
             com.nori.ai.gateway.core.llm.StructuredOutput output) {
+        if(routing!=null)return routing.chat(type,messages,maxTokens,cancellation,output);
         var checked = budget.check(type, messages, maxTokens, output);
         if(checked instanceof PreCallBudgetAssert.Exceeded)event(LOG,WARNING,"LLM_CHAT_BUDGET_EXCEEDED","purpose",type,"inputTokens",checked.count(),"maxTokens",maxTokens);
         if (checked instanceof PreCallBudgetAssert.Exceeded exceeded) return ChatOutcome.budgetExceeded(exceeded.count());
@@ -93,6 +115,7 @@ public final class SpringAiOpenAiInferenceClient implements InferenceClient {
         finally { terminated.countDown(); cancellation.completed(inFlight); generation.release(); }
         Duration latency = Duration.ofNanos(System.nanoTime() - started);
         if (response == null || response.content() == null || response.finishReason() == null) return new CallFailed(FailureReason.EMPTY_RESPONSE, null, latency, checked.count());
+        if(!java.util.Set.of("stop","length","content_filter").contains(response.finishReason()))return new CallFailed(FailureReason.EMPTY_RESPONSE,null,latency,checked.count());
         // usage 가 없으면 잘림을 배제할 수 없으므로 잘림과 같이 실패로 본다.
         if (response.promptTokens() == null || response.completionTokens() == null || response.completionTokens() < 0
             || truncation.check(checked.count(), response.promptTokens()) == TruncationDetector.Result.TRUNCATED)
@@ -100,7 +123,9 @@ public final class SpringAiOpenAiInferenceClient implements InferenceClient {
         return new Completed(response.content(), response.finishReason(), response.promptTokens(), response.completionTokens(), latency, checked.count());
     }
 
-    @Override public synchronized List<float[]> embed(List<String> inputs) {
+    @Override public List<float[]> embed(List<String> inputs,com.nori.ai.gateway.core.job.InferenceCallContext context) { return routing==null?embed(inputs):routing.embed(inputs,context); }
+    @Override public List<float[]> embed(List<String> inputs) {
+        if(routing!=null)return routing.embed(inputs);
         var copy = List.copyOf(inputs);
         if (copy.isEmpty()) return List.of();
         if (embeddingProfile!=null) embeddingProfile.validateInputs(copy);
@@ -113,9 +138,8 @@ public final class SpringAiOpenAiInferenceClient implements InferenceClient {
             {event(LOG,WARNING,"LLM_EMBEDDING_INVALID_RESPONSE","reason","EMPTY_OR_INCONSISTENT_VECTOR","inputCount",copy.size());throw new EmbeddingFailed(FailureReason.EMPTY_RESPONSE, null);}
         int dimension = vectors.getFirst().length;
         if (vectors.stream().anyMatch(vector -> vector.length != dimension || !finite(vector))
-                || embeddingDimension != null && embeddingDimension != dimension) {event(LOG,WARNING,"LLM_EMBEDDING_INVALID_RESPONSE","reason","EMPTY_OR_INCONSISTENT_VECTOR","inputCount",copy.size());throw new EmbeddingFailed(FailureReason.EMPTY_RESPONSE, null);}
+                || !embeddingDimension.compareAndSet(0,dimension) && embeddingDimension.get()!=dimension) {event(LOG,WARNING,"LLM_EMBEDDING_INVALID_RESPONSE","reason","EMPTY_OR_INCONSISTENT_VECTOR","inputCount",copy.size());throw new EmbeddingFailed(FailureReason.EMPTY_RESPONSE, null);}
         event(LOG,INFO,"LLM_EMBEDDING_RESPONSE","dimension",dimension,"vectorCount",vectors.size(),"durationMs",(System.nanoTime()-logStarted)/1_000_000);
-        embeddingDimension = dimension;
         if (embeddingProfile!=null) embeddingProfile.validateVectors(copy.size(),vectors);
         return List.copyOf(vectors);
     }

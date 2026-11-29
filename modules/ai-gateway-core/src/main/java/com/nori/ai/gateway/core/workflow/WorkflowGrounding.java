@@ -65,7 +65,7 @@ public final class WorkflowGrounding {
                     var debug=System.getLogger(WorkflowGrounding.class.getName());
                     if(debug.isLoggable(System.Logger.Level.DEBUG))debug.log(System.Logger.Level.DEBUG,
                         "GROUNDING_SEARCH job={0} round={1} querySha={2}",job.jobId(),round,AnswerSnapshot.sha(query));
-                    var found=search.search(job.scope(),query,job.requestInput().maskedQuestion(),targets,settings);expiry.assertLive(job.cancellation());
+                    var found=search.search(job.scope(),query,job.requestInput().maskedQuestion(),targets,settings,Set.of(),job.cancellation());expiry.assertLive(job.cancellation());
                     var verifiedHistory=currentHistory(job);
                     var verified=found.verified().stream().filter(answer->{
                         var candidate=select(job,List.of(new DocumentSearch.Round(List.of(),List.of(),List.of(),List.of(answer))),List.of(),verifiedHistory);

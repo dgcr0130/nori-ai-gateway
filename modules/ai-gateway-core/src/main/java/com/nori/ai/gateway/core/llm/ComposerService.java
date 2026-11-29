@@ -161,7 +161,7 @@ public final class ComposerService {
             expiry.assertLive(job.cancellation());
             InferenceClient.ChatOutcome outcome;
             try (var scope = observer.open(job.jobId(), CallType.COMPOSER, messages)) {
-                outcome = inference.chat(CallType.COMPOSER, messages, budget.requestMaxTokens(), job.cancellation(), output);
+                outcome = inference.chatScoped(CallType.COMPOSER, messages, budget.requestMaxTokens(), com.nori.ai.gateway.core.job.InferenceCallContext.job(job.scope(),job.cancellation(),com.nori.ai.gateway.core.job.InferenceCallContext.Purpose.COMPOSER), output);
             }
             String failure = outcome instanceof InferenceClient.Completed answered ? AnswerCheck.failure(answered, budget, answers) : null;
             // 시도마다 같은 축소 단계(첫 조립 기준)를 함께 남긴다. 재시도 입력 계수는 Client 의 호출 직전 계수다.
@@ -227,7 +227,7 @@ public final class ComposerService {
         }catch(IllegalArgumentException uncountable){com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(ComposerService.class.getName()),"COMPOSER_SERVICE_FAILED",uncountable);return failed(ComposerOutcome.LLM_UNAVAILABLE,0,prepared.reduction().steps());}
         expiry.assertLive(job.cancellation());InferenceClient.ChatOutcome outcome;
         try(var observed=observer.open(job.jobId(),CallType.COMPOSER,prepared.reduction().messages())) {
-            outcome=inference.chat(CallType.COMPOSER,prepared.reduction().messages(),budget.requestMaxTokens(),job.cancellation(),prepared.output());
+            outcome=inference.chatScoped(CallType.COMPOSER,prepared.reduction().messages(),budget.requestMaxTokens(),com.nori.ai.gateway.core.job.InferenceCallContext.job(job.scope(),job.cancellation(),com.nori.ai.gateway.core.job.InferenceCallContext.Purpose.COMPOSER),prepared.output());
         }
         String failure=outcome instanceof InferenceClient.Completed completed?AnswerCheck.failure(completed,budget,answers):null;
         audit.record(LlmCallAudit.attempt(job.scope(),job.conversationId(),job.jobId(),CallType.COMPOSER,budget.requestMaxTokens(),outcome,failure==null?null:ErrorCode.LLM_UNAVAILABLE,prepared.reduction().steps()));

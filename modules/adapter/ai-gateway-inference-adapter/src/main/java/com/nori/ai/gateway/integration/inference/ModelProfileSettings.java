@@ -54,8 +54,7 @@ public final class ModelProfileSettings {
         if (binder.bind("ai.gateway.llm",Bindable.mapOf(String.class,Object.class)).isBound()) throw invalid();
         binder.bind("ai.gateway.inference",Bindable.of(Document.class),new org.springframework.boot.context.properties.bind.handler.NoUnboundElementsBindHandler(org.springframework.boot.context.properties.bind.BindHandler.DEFAULT)).orElseThrow(ModelProfileSettings::invalid);
         Role embeddingRole = binder.bind("ai.gateway.inference.embedding", Bindable.of(Role.class)).orElseThrow(ModelProfileSettings::invalid);
-        // 복수 endpoint의 전역 라우팅은 P04가 소유합니다. 현재 조립에서 무시한 endpoint가 생기지 않게 거절합니다.
-        if (role.endpoints() == null || role.endpoints().size() != 1 || embeddingRole.endpoints() == null || embeddingRole.endpoints().size() != 1) throw invalid();
+        if (role.endpoints() == null || role.endpoints().isEmpty() || embeddingRole.endpoints() == null || embeddingRole.endpoints().isEmpty()) throw invalid();
         Endpoint endpoint = role.endpoints().getFirst(), embeddingEndpoint = embeddingRole.endpoints().getFirst();
         Group group = binder.bind("ai.gateway.inference.resource-groups." + endpoint.resourceGroup(), Bindable.of(Group.class)).orElseThrow(ModelProfileSettings::invalid);
         Group embeddingGroup=binder.bind("ai.gateway.inference.resource-groups."+embeddingEndpoint.resourceGroup(),Bindable.of(Group.class)).orElseThrow(ModelProfileSettings::invalid);
@@ -67,6 +66,10 @@ public final class ModelProfileSettings {
         EmbeddingProfile embedding = binder.bind("ai.gateway.inference.profiles.embedding." + embeddingRole.modelProfile(), Bindable.of(Embedding.class))
                 .orElseThrow(ModelProfileSettings::invalid).profile(embeddingRole.modelProfile());
         return new Selected(generation, embedding, endpoint, embeddingEndpoint, Math.min(endpoint.maxConcurrentRequests(), group.maxConcurrentRequests()));
+    }
+
+    public static Document document(Environment environment) {
+        return Binder.get(environment).bind("ai.gateway.inference",Bindable.of(Document.class)).orElseThrow(ModelProfileSettings::invalid);
     }
 
     public static LlmSettings settings(Selected selected) {

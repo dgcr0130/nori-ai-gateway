@@ -16,9 +16,12 @@ public final class FeedbackService {
     private final FeedbackStore store;
     private final ContentSanitizer sanitizer;
     private final SentenceEvidenceCheck check;
-    private final Function<String,float[]> embed;
+    private final BiFunction<VerifiedSystemScope,String,float[]> embed;
     private final Consumer<VerifiedSystemScope> changed;
     public FeedbackService(FeedbackStore store,ContentSanitizer sanitizer,SearchLanguage language,Function<String,float[]> embed,Consumer<VerifiedSystemScope> changed) {
+        this(store,sanitizer,language,(scope,text)->embed.apply(text),changed);
+    }
+    public FeedbackService(FeedbackStore store,ContentSanitizer sanitizer,SearchLanguage language,BiFunction<VerifiedSystemScope,String,float[]> embed,Consumer<VerifiedSystemScope> changed) {
         this.store=store;this.sanitizer=sanitizer;this.check=new SentenceEvidenceCheck(language);this.embed=embed;this.changed=changed;
     }
     public FeedbackStore.Feedback evaluate(VerifiedSystemScope scope,String answerId,JsonNode input) {
@@ -86,7 +89,7 @@ public final class FeedbackService {
             if(documents!=null)for(var unit:documents.units())permissions.addAll(unit.permissions());
             float[] vector=new float[0];
             if(!cause.equals("DOCUMENT")) {
-                vector=embed.apply(detail.question());
+                vector=embed.apply(scope,detail.question());
                 if(vector==null||vector.length!=documents.dimension())throw new FeedbackFailure(503,"KNOWLEDGE_UNAVAILABLE");
                 for(float value:vector)if(!Float.isFinite(value))throw new FeedbackFailure(503,"KNOWLEDGE_UNAVAILABLE");
             }
