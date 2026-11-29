@@ -53,6 +53,7 @@ class HybridSearchHttpTest {
         assertThatThrownBy(()->guard.check(com.nori.ai.gateway.core.budget.CallType.CLASSIFY,messages,2048,schema))
             .isInstanceOf(IllegalStateException.class).hasMessage("구조화 제약 계수기가 없습니다");
     }
+    @Test void insufficientPartialEvidenceBoundary()throws Exception {run("insufficient");}
     private void run(String mode)throws Exception {
         var sent=new CopyOnWriteArrayList<String>();var audits=new ArrayList<LlmCallAudit.Attempt>();
         try(var counter=new HfTokenizerCounter(InferenceFixtures.settings("http://127.0.0.1:1/v1"))) {
@@ -98,7 +99,7 @@ class HybridSearchHttpTest {
                 }
                 byte[] bytes=response.getBytes(StandardCharsets.UTF_8);exchange.getResponseHeaders().add("Content-Type","application/json");exchange.sendResponseHeaders(status,bytes.length);exchange.getResponseBody().write(bytes);exchange.close();
             });server.start();
-            try(var context=new AnnotationConfigApplicationContext();var index=new MemoryDocumentKeywordIndex()) {
+            try(var context=new AnnotationConfigApplicationContext();var index=new MemoryDocumentKeywordIndex();var searchExecution=new SearchExecution(2,4)) {
                 var values=new HashMap<>(InferenceFixtures.properties());values.put("ai.gateway.inference.mode","enabled");values.put("ai.gateway.llm.baseUrl","http://127.0.0.1:"+server.getAddress().getPort()+"/v1");
                 context.getEnvironment().getPropertySources().addFirst(new MapPropertySource("local",values));
                 var policy=TokenBudgetPolicy.current();context.registerBean(TokenBudgetPolicy.class,()->policy);
@@ -113,7 +114,7 @@ class HybridSearchHttpTest {
                     new DocumentCorpus.Answer(new UUID(2,2),"다른 질문",List.of(first.parents().getFirst().location()),Set.of("READ"),new float[]{1,0})):List.<DocumentCorpus.Answer>of();
                 var bundle=new DocumentCorpus.Bundle(UUID.randomUUID(),"bge-m3",2,"b".repeat(64),List.of(first,second),answers);
                 try(var prepared=index.prepare(scope,bundle)){index.install(scope,prepared);}
-                var store=mock(DocumentIndexRepository.class);when(store.searchState(any())).thenReturn(Optional.of(bundle));
+                var store=mock(DocumentIndexRepository.class);when(store.searchState(any())).thenReturn(Optional.of(bundle));when(store.load(any(),eq(bundle.id()))).thenReturn(bundle);
                 var config=new CoreBeansConfiguration();var client=context.getBean(InferenceClient.class);var expiry=new ExpiryCheckpoint();var business=ConfiguredTool.create(OwnerSystem.TC,"asset.read","설비 상태 조회",mode.equals("stale-log")?ToolKind.LOG:ToolKind.BUSINESS,SchemaContracts.parse("{\"type\":\"object\",\"additionalProperties\":false}"),SchemaContracts.parse("{\"type\":\"object\"}"),List.of("READ"),10000);
                 var versions=new ContractVersionPolicy();var registry=new CapabilityRegistry(Set.of("seven","large","truncated-all-removed","source-http-fail","source-non-json","stale-log").contains(mode)?List.of(business):List.of(),Set.of(ImplementationPhase.PHASE_1),versions);
                 var declarations=List.of(
@@ -128,7 +129,7 @@ class HybridSearchHttpTest {
                 var classified=((ClassificationService.Classified)result).classification();var job=new JobContext("job","conversation",scope,"d".repeat(22),cancellation,InferenceMode.ENABLED,classified.jobClassification(),request);
                 var systems=new GatewaySystemsProperties(Map.of("TC",new GatewaySystemsProperties.SystemConfig("fixture","digest","jwks",null,null,List.of(),List.of(),mode.equals("stale-log")?List.of(new GatewaySystemsProperties.App("fixture","local",List.of("READ"))):List.of(),List.of(),List.of(),"REVIEW",Map.of())));
                 var groundingInputs=new GroundingInputs(systems,registry,new ContentSanitizer());var settings=new SearchSettings(1,1,1,60,6,3,.9,.35,4,1);
-                var delegate=config.documentSearch(store,index,client);var observedRounds=new ArrayList<DocumentSearch.Round>();
+                var delegate=config.documentSearch(store,index,client,searchExecution);var observedRounds=new ArrayList<DocumentSearch.Round>();
                 var observedSearch=new DocumentSearch(){
                     public Round search(VerifiedSystemScope current,String query,List<String> targets,SearchSettings policy){return search(current,query,query,targets,policy);}
                     @Override public Round search(VerifiedSystemScope current,String query,String question,List<String> targets,SearchSettings policy){var found=delegate.search(current,query,question,targets,policy);observedRounds.add(found);return found;}
@@ -175,6 +176,13 @@ class HybridSearchHttpTest {
                         assertThat(embeddings).isEqualTo(1);assertThat(chats).isEqualTo(2);
                         // 대역 단위 벡터의 내적에서 질문·완전 일치 답변은 1, 질문·검색 질의 방향 답변은 0입니다.
                         assertThat(observedRounds).singleElement().satisfies(round->{assertThat(round.verified()).extracting(DocumentSearch.Verified::id).containsExactly(exactId);assertThat(round.semantic()).singleElement().satisfies(hit->assertThat(hit.child().location().objectKey()).isEqualTo("a.md"));});
+                    }
+                    case "insufficient"->{
+                        assertThat(chats).isEqualTo(2);assertThat(embeddings).isEqualTo(2);assertThat(observedRounds).hasSize(2);
+                        assertThat(observedRounds.getFirst().semantic()).extracting(hit->hit.child().location().objectKey()).containsExactly("a.md");assertThat(observedRounds.getLast().semantic()).extracting(hit->hit.child().location().objectKey()).containsExactly("b.md");
+                        assertThat(terminal.jobStatus()).isEqualTo(JobStatus.SUCCEEDED);assertThat(terminal.resultStatus()).isEqualTo(ResultStatus.SUCCESS);assertThat(terminal.errorCode()).isNull();
+                        var answer=SchemaContracts.JSON.valueToTree(terminal.resultPayload().get("answer"));assertThat(answer.path("kind").asString()).isEqualTo("ANSWER");assertThat(answer.path("text").asString()).isEqualTo("설비 T3[1]");assertThat(answer.path("citations")).hasSize(1);assertThat(answer.path("citations").get(0).path("location").path("objectKey").asString()).isEqualTo("a.md");
+                        var diagnostic=SchemaContracts.JSON.valueToTree(terminal.resultPayload().get("coverage")).get(0).path("requirement");assertThat(diagnostic.path("completion").asString()).isEqualTo("UNANSWERED");var reasons=new ArrayList<String>();for(var reason:diagnostic.path("reasons"))reasons.add(reason.asString());assertThat(reasons).containsExactly("DOCUMENT_NOT_SELECTED","ANSWER_MISSING");assertThat(diagnostic.path("factNumbers")).isEmpty();assertThat(diagnostic.path("sentenceIndexes")).isEmpty();
                     }
                     case "same-query"->{assertThat(embeddings).isEqualTo(1);assertThat(chats).isEqualTo(2);}
                     default->{assertThat(chats).isEqualTo(1);assertThat(((Map<?,?>)terminal.resultPayload().get("answer")).get("kind")).isEqualTo("NO_EVIDENCE");if(mode.equals("live"))assertThat(embeddings).isZero();else if(mode.equals("insufficient"))assertThat(embeddings).isEqualTo(2);else {assertThat(embeddings).isEqualTo(1);assertThat(terminal.resultStatus()).isEqualTo(ResultStatus.SOURCE_UNAVAILABLE);assertThat(terminal.jobStatus()).isEqualTo(JobStatus.FAILED);assertThat(terminal.errorCode()).isNull();}}

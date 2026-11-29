@@ -64,7 +64,10 @@ public final class SpringAiOpenAiInferenceClient implements InferenceClient,Auto
     }
 
     void durable(org.springframework.core.env.Environment environment,String revision,com.nori.ai.gateway.core.port.InferencePermitPort permits) {
-        routing=new DurableInferenceRouting(environment,revision,permits,budget,truncation,transport::rebind);
+        durable(environment,revision,permits,null);
+    }
+    void durable(org.springframework.core.env.Environment environment,String revision,com.nori.ai.gateway.core.port.InferencePermitPort permits,String inferenceIdentity) {
+        routing=new DurableInferenceRouting(environment,revision,permits,budget,truncation,transport::rebind,inferenceIdentity);
     }
     @Override public void close(){if(routing!=null)routing.close();}
     public java.util.Optional<OpenAiReadinessProbe.Observation> prepareModels(){return routing==null?java.util.Optional.empty():java.util.Optional.of(routing.prepare());}

@@ -19,6 +19,9 @@ public final class RevisionInferenceRuntime implements AutoCloseable {
         this(environment,sharedGeneration,decorator,null,null);
     }
     public RevisionInferenceRuntime(Environment environment,GenerationSemaphore sharedGeneration,java.util.function.BiFunction<ChatTransport,PromptTokenCounting,ChatTransport> decorator,String revision,com.nori.ai.gateway.core.port.InferencePermitPort permits){
+        this(environment,sharedGeneration,decorator,revision,permits,null);
+    }
+    public RevisionInferenceRuntime(Environment environment,GenerationSemaphore sharedGeneration,java.util.function.BiFunction<ChatTransport,PromptTokenCounting,ChatTransport> decorator,String revision,com.nori.ai.gateway.core.port.InferencePermitPort permits,String inferenceIdentity){
         settings=LlmSettings.load(environment);var endpoint=new InferenceEndpointConfig(environment);
         tokenizer=new HfTokenizerCounter(settings);
         try{
@@ -29,7 +32,7 @@ public final class RevisionInferenceRuntime implements AutoCloseable {
             var openai=models.inferenceOpenAiClient(endpoint);
             client=new SpringAiOpenAiInferenceClient(decorator.apply(models.springAiChatTransport(models.openAiChatModel(openai,endpoint,settings.policy()),renderer),counter),
                 models.configuredEmbeddingModel(openai,endpoint,environment),preflight,truncation,sharedGeneration,endpoint,environment);
-            if(permits!=null)client.durable(environment,revision,permits);
+            if(permits!=null)client.durable(environment,revision,permits,inferenceIdentity);
         }catch(RuntimeException failure){models.destroy();tokenizer.close();throw failure;}
     }
     @Override public void close(){try{client.close();models.destroy();}finally{tokenizer.close();}}

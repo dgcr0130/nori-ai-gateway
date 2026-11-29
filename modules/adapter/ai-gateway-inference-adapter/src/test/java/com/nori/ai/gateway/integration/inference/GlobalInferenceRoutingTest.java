@@ -126,6 +126,19 @@ class GlobalInferenceRoutingTest {
             assertThat(result.get(5,TimeUnit.SECONDS)).isInstanceOf(InferenceClient.Completed.class);assertThat(server.requests.get()).isOne();assertThat(permits.held).isZero();
         }
     }
+    @Test void bootAndStoredRevisionUseTheDeclaredArrayIdentityWithoutReadingEnvironmentDuringCalls()throws Exception{
+        try(var server=new Server()){
+            var env=profileEnvironment(server.url(),1);String original=com.nori.ai.gateway.core.registry.SchemaContracts.JSON.writeValueAsString(ModelProfileSettings.inferenceIdentity(env));
+            assertThat(com.nori.ai.gateway.core.registry.SchemaContracts.JSON.readTree(original).path("embedding").path("endpoints").isArray()).isTrue();var reads=new AtomicInteger();
+            var source=(org.springframework.core.env.MapPropertySource)env.getPropertySources().get("isolated-profile");env.getPropertySources().replace("isolated-profile",new org.springframework.core.env.MapPropertySource("isolated-profile",source.getSource()){@Override public Object getProperty(String name){reads.incrementAndGet();return super.getProperty(name);}});
+            for(boolean stored:List.of(false,true)){
+                var permits=new Permits(1){@Override public String bindRevision(String preferred,String document){assertThat(preferred).isEqualTo("fixture");assertThat(com.nori.ai.gateway.core.registry.SchemaContracts.JSON.readTree(document)).isEqualTo(com.nori.ai.gateway.core.registry.SchemaContracts.JSON.readTree(original));return preferred;}};
+                try(var routing=new DurableInferenceRouting(env,stored?"fixture":null,permits,new PreCallBudgetAssert(messages->50,TokenBudgetPolicy.current()),new TruncationDetector(),java.util.function.UnaryOperator.identity(),stored?original:null)){
+                    reads.set(0);assertThat(routing.embed(List.of("probe"),context(1))).hasSize(1);assertThat(reads).hasValue(0);
+                }
+            }
+        }
+    }
     @Test void aBoundCallDoesNotSelectProfilesOrReloadTheirHashedAssets()throws Exception{
         var permits=new Permits(1);try(var server=new Server()){
             var env=profileEnvironment(server.url(),1);var source=(org.springframework.core.env.MapPropertySource)env.getPropertySources().get("isolated-profile");var reads=new AtomicInteger();

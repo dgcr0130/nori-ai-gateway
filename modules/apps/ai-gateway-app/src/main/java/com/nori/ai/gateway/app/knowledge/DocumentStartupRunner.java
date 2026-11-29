@@ -19,6 +19,10 @@ public final class DocumentStartupRunner implements ReadinessPrecondition {
     private final GatewaySystemsProperties systems;private final DocumentIndexStore store;private final Supplier<DocumentSynchronization> synchronization;
     private final Optional<InferenceReadinessService> readiness;private final ScopeAssembler scopes;private final SecurityCredentialFiles credentials;
     private final LlmSettings settings;private final Environment environment;
+    private com.nori.ai.gateway.app.config.RuntimeConfigRegistry configs;
+    private com.nori.ai.gateway.persistence.queue.RuntimeConfigRepository revisions;
+    private DocumentKeywordIndex keywords;private DocumentExtractor extractor;
+    public DocumentStartupRunner runtime(com.nori.ai.gateway.app.config.RuntimeConfigRegistry configs,com.nori.ai.gateway.persistence.queue.RuntimeConfigRepository revisions,DocumentKeywordIndex keywords,DocumentExtractor extractor){this.configs=configs;this.revisions=revisions;this.keywords=keywords;this.extractor=extractor;return this;}
     private final DocumentCorpus.Limits limits;
     public DocumentStartupRunner(GatewaySystemsProperties systems,DocumentIndexStore store,Supplier<DocumentSynchronization> synchronization,
             Optional<InferenceReadinessService> readiness,ScopeAssembler scopes,SecurityCredentialFiles credentials,LlmSettings settings,Environment environment,DocumentCorpus.Limits limits) {
@@ -27,6 +31,7 @@ public final class DocumentStartupRunner implements ReadinessPrecondition {
     }
     @Override public int order() { return 0; }
     @Override public void run() {
+        if(configs!=null){runRevision();return;}
         try {
             for(var system:new TreeMap<>(systems.systems()).entrySet()) {
                 var scope=scopes.forDocumentStartup(OwnerSystem.valueOf(system.getKey()),credentials);
@@ -41,17 +46,35 @@ public final class DocumentStartupRunner implements ReadinessPrecondition {
             }
         } catch(RuntimeException failure) {com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(DocumentStartupRunner.class.getName()),"DOCUMENT_STARTUP_RUNNER_FAILED",failure); throw new PreparationFailed(); }
     }
-    private String fingerprint(List<DocumentCorpus.Source> sources,DocumentCorpus.Limits limits) {
-        // 자격 본문은 지문 입력에도 넣지 않습니다. 모델·주소·차원은 묶음 필드와 함께 결속합니다.
-        var llm=new TreeMap<String,Object>();llm.put("baseUrl",settings.baseUrl());llm.put("embeddingModel",settings.embeddingModel());
-        llm.put("generationModel",settings.generationModel());llm.put("temperature",settings.temperature());llm.put("contextTokens",settings.contextTokens());
-        llm.put("requestTimeout",settings.requestTimeout().toString());llm.put("tokenCounting",settings.tokenCounting());llm.put("budgets",settings.budgets());
-        llm.put("evidenceTokens",settings.evidenceTokens());llm.put("generationConcurrency",settings.generationConcurrency());
+    private void runRevision(){
+        String revision=revisions.snapshot().revision();
+        if(revision==null){if(systems.systems().values().stream().allMatch(system->system.documents().isEmpty()))return;throw new PreparationFailed();}
+        var stored=SchemaContracts.JSON.readTree(revisions.revisionDocument(revision)).path("systems");
+        boolean noSources=stored.isObject()&&stored.properties().stream().allMatch(entry->entry.getValue().path("documents").isMissingNode()||entry.getValue().path("documents").isArray()&&entry.getValue().path("documents").isEmpty());
+        if(noSources&&stored.propertyNames().equals(systems.systems().keySet())&&systems.systems().keySet().stream().allMatch(system->{var scope=scopes.forDocumentStartup(OwnerSystem.valueOf(system),credentials);return !store.hasActiveIndex(scope)&&store.activeAnswers(scope).isEmpty();}))return;
+        // 하나의 batch 전체가 같은 저장 revision/client/profile을 사용합니다.
+        try(var handle=configs.acquireRevision(revision)){
+            var bundle=handle.bundle();var env=bundle.environment();var selected=bundle.systems();
+            var batchLimits=new DocumentCorpus.Limits(env.getProperty("ai.gateway.documents.maxFileBytes",Integer.class,1048576),env.getProperty("ai.gateway.documents.childMaxChars",Integer.class,200),env.getProperty("ai.gateway.documents.parentMaxChars",Integer.class,450),env.getProperty("ai.gateway.documents.headingMaxChars",Integer.class,60));
+            try(var objects=new com.nori.ai.gateway.app.config.DocumentConfiguration().documentObjectStore(selected,env)){
+                for(var system:new TreeMap<>(selected.systems()).entrySet()){
+                    var scope=scopes.forDocumentStartup(OwnerSystem.valueOf(system.getKey()),credentials);
+                    var sources=system.getValue().documents().stream().map(d->new DocumentCorpus.Source(d.bucket(),d.prefix(),Set.copyOf(d.requiredPermissions()))).toList();
+                    if(sources.isEmpty()&&!store.hasActiveIndex(scope)&&store.activeAnswers(scope).isEmpty())continue;
+                    var space=bundle.embeddingSpace().orElseThrow(PreparationFailed::new);var client=bundle.inference().orElseThrow(PreparationFailed::new);
+                    String fingerprint=documentFingerprint(sources,batchLimits,env);
+                    var model=bundle.embeddingProfile().orElseThrow(PreparationFailed::new).serverModel();
+                    new DocumentSynchronization(objects,extractor,store,keywords,client).synchronize(scope,sources,batchLimits,model,fingerprint,space.dimension(),space,revision);
+                }
+            }
+        }catch(RuntimeException failure){com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(getClass().getName()),"DOCUMENT_STARTUP_RUNNER_FAILED",failure);throw new PreparationFailed();}
+    }
+    private static String documentFingerprint(List<DocumentCorpus.Source> sources,DocumentCorpus.Limits limits,Environment environment){
         var normalized=sources.stream().map(s->Map.of("bucket",s.bucket(),"prefix",s.prefix(),"permissions",new TreeSet<>(s.permissions()))).toList();
-        String input=SchemaContracts.JSON.writeValueAsString(Map.of("llm",llm,"sources",normalized,"limits",limits,"mask","mask-v1","s3Endpoint",environment.getProperty("ai.gateway.documents.s3Endpoint","")));
-        String text=SchemaContracts.JSON.writeValueAsString(ordered(SchemaContracts.JSON.readValue(input,Object.class)));
-        try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8))); }
-        catch(NoSuchAlgorithmException impossible) {com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(DocumentStartupRunner.class.getName()),"DOCUMENT_STARTUP_RUNNER_FAILED",impossible); throw new IllegalStateException("설정 지문을 계산할 수 없습니다"); }
+        return EmbeddingSpace.digest(SchemaContracts.JSON.writeValueAsString(ordered(Map.of("sources",normalized,"limits",limits,"mask","mask-v1","s3Endpoint",environment.getProperty("ai.gateway.documents.s3Endpoint","")))));
+    }
+    private String fingerprint(List<DocumentCorpus.Source> sources,DocumentCorpus.Limits limits) {
+        return documentFingerprint(sources,limits,environment);
     }
     private static Object ordered(Object value) {
         if(value instanceof Map<?,?> map) { var sorted=new TreeMap<String,Object>();map.forEach((key,item)->sorted.put(key.toString(),ordered(item)));return sorted; }

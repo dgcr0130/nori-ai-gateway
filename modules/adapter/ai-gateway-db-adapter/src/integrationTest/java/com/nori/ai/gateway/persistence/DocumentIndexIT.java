@@ -80,7 +80,7 @@ class DocumentIndexIT extends PgIntegrationSupport {
                 assertThat(store.currentRevision(scope,"A","rag/a.md")).isEmpty();assertThat(store.currentRevision(scope,"B","rag/a.md")).contains("e".repeat(64));assertThat(store.activeAnswers(scope)).isEmpty();
                 assertThat(jdbc.sql("SELECT active FROM kn.question_case").query(Boolean.class).single()).isFalse();
                 assertThat(jdbc.sql("SELECT count(*) FROM kn.index_set WHERE id=:id").param("id",first.id()).query(Integer.class).single()).isZero();
-                assertThat(jdbc.sql("SELECT state FROM kn.index_set WHERE id=:id").param("id",second.id()).query(String.class).single()).isEqualTo("INACTIVE");
+                assertThat(jdbc.sql("SELECT count(*) FROM kn.index_set WHERE id=:id").param("id",second.id()).query(Integer.class).single()).isZero();
                 store.cleanNonActive(scope);
                 assertThat(jdbc.sql("SELECT count(*) FROM kn.parent_chunk").query(Integer.class).single()).isOne();
                 assertThat(jdbc.sql("SELECT count(*) FROM kn.answer_snapshot").query(Integer.class).single()).isOne();

@@ -14,8 +14,14 @@ public final class RuntimeConfigRegistry implements AutoCloseable {
         com.nori.ai.gateway.core.job.InferenceMode mode();
         com.nori.ai.gateway.core.job.WorkflowExecutor workflow();
         default Optional<com.nori.ai.gateway.core.port.InferenceClient> inference(){return Optional.empty();}
+        default org.springframework.core.env.Environment environment(){throw new IllegalStateException("저장 설정 환경이 없습니다");}
+        default Optional<com.nori.ai.gateway.core.llm.EmbeddingProfile> embeddingProfile(){return Optional.empty();}
+        default Optional<com.nori.ai.gateway.core.knowledge.EmbeddingSpace> embeddingSpace(){return Optional.empty();}
+        default Reference bindKnowledge(com.nori.ai.gateway.core.scope.VerifiedSystemScope scope){return ()->{};}
+        default Reference bindKnowledge(com.nori.ai.gateway.core.scope.VerifiedSystemScope scope,com.nori.ai.gateway.core.job.CancellationToken cancellation){return bindKnowledge(scope);}
         @Override void close();
     }
+    public interface Reference extends AutoCloseable {@Override void close();}
     public interface Factory {
         Bundle create(String revision,Map<String,Object> gateway,Map<String,Object> resources);
         default Map<String,Object> resources(Map<String,Object> gateway){return resourceSnapshot();}

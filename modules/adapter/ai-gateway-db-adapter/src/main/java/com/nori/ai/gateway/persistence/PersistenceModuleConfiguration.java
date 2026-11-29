@@ -20,5 +20,5 @@ public class PersistenceModuleConfiguration {
     @Bean com.nori.ai.gateway.persistence.queue.RuntimeConfigRepository runtimeConfigRepository(org.springframework.jdbc.core.simple.JdbcClient jdbc,TransactionTemplate tx) { return new com.nori.ai.gateway.persistence.queue.RuntimeConfigRepository(jdbc,tx); }
     @Bean TransactionTemplate persistenceTransactions(PlatformTransactionManager manager) { return new TransactionTemplate(manager); }
     @Bean DocumentIndexRepository documentIndexRepository(org.springframework.jdbc.core.simple.JdbcClient jdbc,TransactionTemplate tx,java.time.Clock clock) { return new DocumentIndexRepository(jdbc,tx,clock); }
-    @Bean com.nori.ai.gateway.persistence.knowledge.MemoryDocumentKeywordIndex memoryDocumentKeywordIndex() { return new com.nori.ai.gateway.persistence.knowledge.MemoryDocumentKeywordIndex(); }
+    @Bean com.nori.ai.gateway.persistence.knowledge.MemoryDocumentKeywordIndex memoryDocumentKeywordIndex(org.springframework.beans.factory.ObjectProvider<com.nori.ai.gateway.core.knowledge.SearchExecution> execution) { var shared=execution.getIfAvailable();return shared==null?new com.nori.ai.gateway.persistence.knowledge.MemoryDocumentKeywordIndex():com.nori.ai.gateway.persistence.knowledge.MemoryDocumentKeywordIndex.withExecutor(shared); }
 }

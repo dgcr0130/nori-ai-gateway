@@ -38,6 +38,7 @@ public final class FeedbackRepository extends ScopedJdbc implements FeedbackStor
     private void lock(VerifiedSystemScope scope) {
         // 활성 묶음 전환과 검토/재개방이 같은 순서로 시스템별 짧은 확정 잠금을 잡습니다.
         scoped(scope,"SELECT pg_advisory_xact_lock(hashtextextended(:bound,806008))").query((rs,n)->true).single();
+        lockProjection(scope);
     }
     @Override public Feedback evaluate(VerifiedSystemScope scope,String answerId,String rating,String comment) {
         return transaction(()->{
@@ -111,7 +112,7 @@ public final class FeedbackRepository extends ScopedJdbc implements FeedbackStor
             }
             if(selected==null)throw FeedbackFailure.invalid();units.add(selected);
         }
-        return new Documents(state.id(),state.embeddingModel(),state.dimension(),state.configSha256(),units);
+        return new Documents(state.id(),state.embeddingModel(),state.dimension(),state.configSha256(),units,state.space());
     }
     @Override public Feedback resolve(VerifiedSystemScope scope,UUID id,int version,String cause,JsonNode action,Correction correction,Map<String,String> initialGlossary) {
         return transaction(()->{
@@ -133,10 +134,10 @@ public final class FeedbackRepository extends ScopedJdbc implements FeedbackStor
             if(correction!=null&&action.has("correctAnswer")) {
                 var settings=correction.documents();
                 scoped(scope,"""
-                    INSERT INTO kn.verified_answer(system_id,id,review_id,question_masked,answer_masked,embedding_model,embedding_dimension,config_sha256,locations,permissions,embedding,active)
-                    VALUES(:bound,:id,:review,:question,CAST(:answer AS jsonb),:model,:dimension,:sha,CAST(:locations AS jsonb),CAST(:permissions AS jsonb),CAST(:embedding AS vector),true)
+                    INSERT INTO kn.verified_answer(system_id,id,review_id,question_masked,answer_masked,embedding_model,embedding_dimension,config_sha256,embedding_space,vector_key,locations,permissions,embedding,active)
+                    VALUES(:bound,:id,:review,:question,CAST(:answer AS jsonb),:model,:dimension,:sha,CAST(:space AS jsonb),:vectorKey,CAST(:locations AS jsonb),CAST(:permissions AS jsonb),CAST(:embedding AS vector),true)
                     """).param("id",UUID.randomUUID()).param("review",review).param("question",detail.question()).param("answer",action.get("correctAnswer").toString())
-                    .param("model",settings.model()).param("dimension",settings.dimension()).param("sha",settings.configSha256()).param("locations",json(correction.locations())).param("permissions",json(correction.permissions())).param("embedding",json(correction.embedding())).update();
+                    .param("vectorKey",settings.space()==null?null:settings.space().key(detail.question())).param("space",settings.space()==null?null:json(settings.space())).param("model",settings.model()).param("dimension",settings.dimension()).param("sha",settings.configSha256()).param("locations",json(correction.locations())).param("permissions",json(correction.permissions())).param("embedding",json(correction.embedding())).update();
             }
             if(action.has("terms"))for(var entry:action.get("terms").properties())scoped(scope,"""
                 INSERT INTO kn.glossary(system_id,term,expansion,review_id,version) VALUES(:bound,:term,:expansion,:review,1)
@@ -166,6 +167,9 @@ public final class FeedbackRepository extends ScopedJdbc implements FeedbackStor
     @Override public Map<String,String> glossary(VerifiedSystemScope scope) {
         var result=new LinkedHashMap<String,String>();scoped(scope,"SELECT term,expansion FROM kn.glossary WHERE system_id=:bound ORDER BY term COLLATE \"C\"").query((rs,n)->Map.entry(rs.getString(1),rs.getString(2))).list().forEach(e->result.put(e.getKey(),e.getValue()));return Collections.unmodifiableMap(result);
     }
+    public Map<String,String> reviewedGlossary(VerifiedSystemScope scope){
+        var result=new TreeMap<String,String>();scoped(scope,"SELECT term,expansion FROM kn.glossary WHERE system_id=:bound AND review_id IS NOT NULL ORDER BY term COLLATE \"C\"").query((rs,n)->Map.entry(rs.getString(1),rs.getString(2))).list().forEach(e->result.put(e.getKey(),e.getValue()));return Map.copyOf(result);
+    }
     public void initializeGlossary(VerifiedSystemScope scope,Map<String,String> initial) {
         transaction(()->{
             lock(scope);
@@ -173,11 +177,31 @@ public final class FeedbackRepository extends ScopedJdbc implements FeedbackStor
             scoped(scope,"DELETE FROM kn.glossary WHERE system_id=:bound AND review_id IS NULL").update();
             for(var entry:new TreeMap<>(initial).entrySet())scoped(scope,"INSERT INTO kn.glossary(system_id,term,expansion,review_id,version) VALUES(:bound,:term,:expansion,NULL,1) ON CONFLICT(system_id,term) DO NOTHING")
                 .param("term",entry.getKey()).param("expansion",entry.getValue()).update();
+            scoped(scope,"UPDATE kn.projection_version SET version=version+1 WHERE system_id=:bound").update();
             return true;
         });
     }
+    private void ensureProjection(VerifiedSystemScope scope){scoped(scope,"INSERT INTO kn.projection_version(system_id) VALUES(:bound) ON CONFLICT DO NOTHING").update();}
+    private long lockProjection(VerifiedSystemScope scope){ensureProjection(scope);return scoped(scope,"SELECT version FROM kn.projection_version WHERE system_id=:bound FOR UPDATE").query(Long.class).single();}
     public long projectionVersion(VerifiedSystemScope scope) {
-        return scoped(scope,"SELECT COALESCE((SELECT sum(version) FROM kn.feedback WHERE system_id=:bound),0)+COALESCE((SELECT sum(version) FROM kn.glossary WHERE system_id=:bound),0)").query(Long.class).single();
+        var current=scoped(scope,"SELECT version FROM kn.projection_version WHERE system_id=:bound").query(Long.class).optional();
+        return current.orElseGet(()->transaction(()->{ensureProjection(scope);return scoped(scope,"SELECT version FROM kn.projection_version WHERE system_id=:bound").query(Long.class).single();}));
+    }
+    public boolean confirmProjection(VerifiedSystemScope scope,long expected){return lockProjection(scope)==expected;}
+    public Optional<ReviewedGlossary.Binding> boundProjection(VerifiedSystemScope scope){
+        if(scope.execution()==null)return Optional.empty();
+        return scoped(scope,"SELECT projection_version,glossary_snapshot::text FROM gw.job_runtime WHERE owner_system=:bound AND job_id=:job AND projection_version IS NOT NULL")
+            .param("job",scope.execution().jobId()).query((rs,n)->new ReviewedGlossary.Binding(rs.getLong(1),SchemaContracts.JSON.readValue(rs.getString(2),new tools.jackson.core.type.TypeReference<Map<String,String>>(){}))).optional();
+    }
+    /** 같은 version 행을 검토 commit보다 먼저/나중에 잠그는 것이 분류 입력 확정의 선형화 지점입니다. */
+    public Optional<ReviewedGlossary.Binding> bindProjection(VerifiedSystemScope scope,long expected,Map<String,String> values){
+        return transaction(()->{
+            long version=lockProjection(scope);var existing=boundProjection(scope);if(existing.isPresent())return existing;
+            if(version!=expected)return Optional.empty();
+            if(scope.execution()!=null&&scoped(scope,"UPDATE gw.job_runtime SET projection_version=:version,glossary_snapshot=CAST(:glossary AS jsonb) WHERE owner_system=:bound AND job_id=:job AND owner_instance=:owner AND attempt=:attempt AND lease_until>clock_timestamp() AND projection_version IS NULL")
+                .param("version",version).param("glossary",json(values)).param("job",scope.execution().jobId()).param("owner",scope.execution().instanceId()).param("attempt",scope.execution().attempt()).update()!=1)throw new IllegalStateException("분류 입력 결속 실행권이 없습니다");
+            return Optional.of(new ReviewedGlossary.Binding(version,values));
+        });
     }
     private static void cycle(String term,Map<String,String> values,Set<String> path) {
         if(!path.add(term))throw FeedbackFailure.invalid();for(String next:values.keySet())if(values.get(term).contains(next))cycle(next,values,path);path.remove(term);

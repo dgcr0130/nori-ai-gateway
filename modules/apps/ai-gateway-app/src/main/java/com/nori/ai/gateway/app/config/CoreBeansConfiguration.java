@@ -15,8 +15,27 @@ import java.util.*;
 public class CoreBeansConfiguration {
     @Bean @org.springframework.context.annotation.Lazy
     com.nori.ai.gateway.core.feedback.FeedbackService feedbackService(com.nori.ai.gateway.core.feedback.FeedbackStore store,com.nori.ai.gateway.core.sanitize.ContentSanitizer sanitizer,com.nori.ai.gateway.core.knowledge.SearchLanguage language,
-            org.springframework.beans.factory.ObjectProvider<com.nori.ai.gateway.core.port.InferenceClient> inference,com.nori.ai.gateway.app.knowledge.FeedbackKnowledge knowledge,org.springframework.beans.factory.ObjectProvider<com.nori.ai.gateway.app.job.recovery.ReadinessGate> readiness) {
-        return new com.nori.ai.gateway.core.feedback.FeedbackService(store,sanitizer,language,(scope,text)->{if(!readiness.getObject().startupReady())throw new com.nori.ai.gateway.core.feedback.FeedbackFailure(503,"KNOWLEDGE_UNAVAILABLE");var client=inference.getIfAvailable();if(client==null)throw new com.nori.ai.gateway.core.feedback.FeedbackFailure(503,"KNOWLEDGE_UNAVAILABLE");var vectors=client.embed(List.of(text),com.nori.ai.gateway.core.job.InferenceCallContext.operation(scope.boundSystem().name(),com.nori.ai.gateway.core.job.InferenceCallContext.OwnerKind.REVIEW,new com.nori.ai.gateway.core.job.CancellationToken(),com.nori.ai.gateway.core.job.InferenceCallContext.Purpose.REVIEW_EMBEDDING));if(vectors==null||vectors.size()!=1)throw new com.nori.ai.gateway.core.feedback.FeedbackFailure(503,"KNOWLEDGE_UNAVAILABLE");return vectors.getFirst();},knowledge::refresh);
+            RuntimeConfigRegistry configs,com.nori.ai.gateway.persistence.queue.RuntimeConfigRepository revisions,com.nori.ai.gateway.app.knowledge.FeedbackKnowledge knowledge,org.springframework.beans.factory.ObjectProvider<com.nori.ai.gateway.app.job.recovery.ReadinessGate> readiness) {
+        return com.nori.ai.gateway.core.feedback.FeedbackService.reviewing(store,sanitizer,language,scope->{
+            RuntimeConfigRegistry.Handle captured=null;RuntimeException captureFailure=null;
+            try{var revision=revisions.snapshot().revision();if(revision!=null)captured=configs.acquireRevision(revision);}catch(RuntimeException unavailable){captureFailure=unavailable;}
+            var handle=captured;var unavailable=captureFailure;
+            return new com.nori.ai.gateway.core.feedback.FeedbackService.Review(){
+                public float[] embed(String text,com.nori.ai.gateway.core.feedback.FeedbackStore.Documents documents){
+                    if(!readiness.getObject().startupReady()||handle==null||unavailable!=null)throw new com.nori.ai.gateway.core.feedback.FeedbackFailure(503,"KNOWLEDGE_UNAVAILABLE");
+                    var space=handle.bundle().embeddingSpace();if(space.isEmpty()||!space.get().equals(documents.space()))throw com.nori.ai.gateway.core.feedback.FeedbackFailure.conflict();
+                    var client=handle.bundle().inference().orElseThrow(()->new com.nori.ai.gateway.core.feedback.FeedbackFailure(503,"KNOWLEDGE_UNAVAILABLE"));
+                    var vectors=client.embed(List.of(text),com.nori.ai.gateway.core.job.InferenceCallContext.operation(scope.boundSystem().name(),com.nori.ai.gateway.core.job.InferenceCallContext.OwnerKind.REVIEW,new com.nori.ai.gateway.core.job.CancellationToken(),com.nori.ai.gateway.core.job.InferenceCallContext.Purpose.REVIEW_EMBEDDING));
+                    if(vectors==null||vectors.size()!=1)throw new com.nori.ai.gateway.core.feedback.FeedbackFailure(503,"KNOWLEDGE_UNAVAILABLE");return vectors.getFirst();
+                }
+                public void close(){if(handle!=null)handle.close();}
+            };
+        },knowledge::refresh);
+    }
+    @Bean com.nori.ai.gateway.core.knowledge.SearchExecution documentSearchExecution(org.springframework.core.env.Environment env){
+        int cpu=env.getProperty("ai.gateway.search.cpuParallelism",Integer.class,Runtime.getRuntime().availableProcessors());
+        int queued=env.getProperty("ai.gateway.search.maxQueuedSearches",Integer.class,Math.addExact(env.getProperty("ai.gateway.capacity.maxRunningJobs",Integer.class,5),env.getProperty("ai.gateway.capacity.maxQueuedJobs",Integer.class,20)));
+        if(cpu>Runtime.getRuntime().availableProcessors())throw new IllegalArgumentException("검색 CPU 예산이 실제 가용 CPU를 초과합니다");return new com.nori.ai.gateway.core.knowledge.SearchExecution(cpu,queued);
     }
     @Bean com.nori.ai.gateway.core.knowledge.SearchSettings searchSettings(org.springframework.core.env.Environment env) {
         return new com.nori.ai.gateway.core.knowledge.SearchSettings(env.getProperty("ai.gateway.search.semanticCandidates",Integer.class,20),env.getProperty("ai.gateway.search.keywordCandidates",Integer.class,20),
@@ -35,21 +54,27 @@ public class CoreBeansConfiguration {
     }
     @Bean @ConditionalOnProperty(name="ai.gateway.inference.mode",havingValue="enabled")
     com.nori.ai.gateway.core.knowledge.DocumentSearch documentSearch(com.nori.ai.gateway.persistence.repository.DocumentIndexRepository store,
-            com.nori.ai.gateway.persistence.knowledge.MemoryDocumentKeywordIndex index,com.nori.ai.gateway.core.port.InferenceClient inference) {
+            com.nori.ai.gateway.persistence.knowledge.MemoryDocumentKeywordIndex index,com.nori.ai.gateway.core.port.InferenceClient inference,com.nori.ai.gateway.core.knowledge.SearchExecution execution) {
+        return documentSearch(store,index,inference,execution,null);
+    }
+    com.nori.ai.gateway.core.knowledge.DocumentSearch documentSearch(com.nori.ai.gateway.persistence.repository.DocumentIndexRepository store,com.nori.ai.gateway.persistence.knowledge.MemoryDocumentKeywordIndex index,com.nori.ai.gateway.core.port.InferenceClient inference,com.nori.ai.gateway.core.knowledge.SearchExecution execution,com.nori.ai.gateway.core.knowledge.EmbeddingSpace space) {
         return new com.nori.ai.gateway.core.knowledge.DocumentSearch() {
           public Round search(com.nori.ai.gateway.core.scope.VerifiedSystemScope scope,String query,List<String> targets,com.nori.ai.gateway.core.knowledge.SearchSettings settings){return search(scope,query,query,targets,settings);}
           @Override public Round search(com.nori.ai.gateway.core.scope.VerifiedSystemScope scope,String query,String question,List<String> targets,com.nori.ai.gateway.core.knowledge.SearchSettings settings) {
             return search(scope,query,question,targets,settings,Set.of(),new com.nori.ai.gateway.core.job.CancellationToken());
           }
           @Override public Round search(com.nori.ai.gateway.core.scope.VerifiedSystemScope scope,String query,String question,List<String> targets,com.nori.ai.gateway.core.knowledge.SearchSettings settings,Set<String> objectKeys,com.nori.ai.gateway.core.job.CancellationToken cancellation) {
-            var state=store.searchState(scope);
-            if(state.isEmpty())return new com.nori.ai.gateway.core.knowledge.DocumentSearch.Round(List.of(),List.of(),List.of(),List.of());
+            var state=space==null?store.searchState(scope):store.searchState(scope,space);
+            if(state.isEmpty()||state.get().space()!=null&&state.get().documents().stream().noneMatch(document->document.issues().isEmpty()&&scope.perm().containsAll(document.permissions())))return new com.nori.ai.gateway.core.knowledge.DocumentSearch.Round(List.of(),List.of(),List.of(),List.of());
             var inputs=query.equals(question)?List.of(query):List.of(query,question);
             var vectors=inference.embed(inputs,com.nori.ai.gateway.core.job.InferenceCallContext.job(scope,cancellation,com.nori.ai.gateway.core.job.InferenceCallContext.Purpose.QUERY_EMBEDDING));
             if(vectors==null||vectors.size()!=inputs.size()||vectors.stream().anyMatch(vector->vector==null||vector.length!=state.get().dimension()))
                 throw new com.nori.ai.gateway.core.port.InferenceClient.EmbeddingFailed(com.nori.ai.gateway.core.port.InferenceClient.FailureReason.EMPTY_RESPONSE,null);
             for(var vector:vectors)for(float value:vector)if(!Float.isFinite(value))throw new com.nori.ai.gateway.core.port.InferenceClient.EmbeddingFailed(com.nori.ai.gateway.core.port.InferenceClient.FailureReason.EMPTY_RESPONSE,null);
-            return index.search(scope,query,question,targets,vectors.getFirst(),vectors.getLast(),settings,state.get());
+            try(var snapshot=index.retain(scope,state.get().id(),()->store.load(scope,state.get().id()),cancellation)){
+                store.activeIdentity(scope).filter(value->value.id().equals(state.get().id())).ifPresent(value->index.activateCached(scope,value));
+                return execution.executeAdmitted(scope,cancellation,()->index.search(scope,query,question,targets,vectors.getFirst(),vectors.getLast(),settings,state.get()));
+            }
           }
         };
     }
@@ -81,8 +106,8 @@ public class CoreBeansConfiguration {
     @Bean com.nori.ai.gateway.core.retention.TrimCompletenessEvaluator trimCompletenessEvaluator() { return new com.nori.ai.gateway.core.retention.TrimCompletenessEvaluator(); }
     @Bean com.nori.ai.gateway.core.retention.DlqCompletenessEvaluator dlqCompletenessEvaluator() { return new com.nori.ai.gateway.core.retention.DlqCompletenessEvaluator(); }
     @Bean com.nori.ai.gateway.core.result.ResultAccessEvaluator resultAccessEvaluator() { return new com.nori.ai.gateway.core.result.ResultAccessEvaluator(); }
-    @Bean com.nori.ai.gateway.core.result.KnowledgeDocumentStateReader knowledgeDocumentStateReader(org.springframework.beans.factory.ObjectProvider<com.nori.ai.gateway.persistence.knowledge.MemoryDocumentKeywordIndex> index,org.springframework.core.env.Environment env) {
-        return "enabled".equals(env.getProperty("ai.gateway.inference.mode"))?(permissions,keys)->index.getObject().states(permissions,keys):new com.nori.ai.gateway.core.result.FailClosedKnowledgeDocumentStateReader();
+    @Bean com.nori.ai.gateway.core.result.KnowledgeDocumentStateReader knowledgeDocumentStateReader(org.springframework.jdbc.core.simple.JdbcClient jdbc,org.springframework.core.env.Environment env) {
+        return "enabled".equals(env.getProperty("ai.gateway.inference.mode"))?new com.nori.ai.gateway.persistence.knowledge.DatabaseDocumentStateReader(jdbc):new com.nori.ai.gateway.core.result.FailClosedKnowledgeDocumentStateReader();
     }
     @Bean com.nori.ai.gateway.core.result.EvidenceSourceReader evidenceSourceReader() { return new com.nori.ai.gateway.core.result.FailClosedEvidenceSourceReader(); }
     @Bean com.nori.ai.gateway.core.expiry.ExpiryCheckpoint expiryCheckpoint() { return new com.nori.ai.gateway.core.expiry.ExpiryCheckpoint(); }

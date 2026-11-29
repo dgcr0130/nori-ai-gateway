@@ -19,6 +19,7 @@ final class DurableInferenceRouting implements InferenceClient,AutoCloseable {
     private final InferenceWaitCoordinator waiting;
     private final Environment environment;
     private final String requestedRevision;
+    private final String inferenceIdentity;
     private volatile String boundRevision;
     private final String instance=UUID.randomUUID().toString();
     private final ModelProfileSettings.Selected selected;
@@ -32,7 +33,10 @@ final class DurableInferenceRouting implements InferenceClient,AutoCloseable {
     private final List<InferencePermitPort.Endpoint> generation,embedding;
     private final Set<String> contractChecked=java.util.concurrent.ConcurrentHashMap.newKeySet(),unavailable=java.util.concurrent.ConcurrentHashMap.newKeySet();
     DurableInferenceRouting(Environment environment,String revision,InferencePermitPort permits,PreCallBudgetAssert budget,TruncationDetector truncation,java.util.function.UnaryOperator<ChatTransport> decorator){
-        this.decorator=decorator;this.environment=environment;this.requestedRevision=revision;this.permits=permits;this.budget=budget;this.truncation=truncation;
+        this(environment,revision,permits,budget,truncation,decorator,null);
+    }
+    DurableInferenceRouting(Environment environment,String revision,InferencePermitPort permits,PreCallBudgetAssert budget,TruncationDetector truncation,java.util.function.UnaryOperator<ChatTransport> decorator,String inferenceIdentity){
+        this.decorator=decorator;this.environment=environment;this.requestedRevision=revision!=null?revision:environment.getProperty("ai.gateway.runtime.configRevision");this.inferenceIdentity=inferenceIdentity!=null?inferenceIdentity:com.nori.ai.gateway.core.registry.SchemaContracts.JSON.writeValueAsString(ModelProfileSettings.inferenceIdentity(environment));this.permits=permits;this.budget=budget;this.truncation=truncation;
         selected=Objects.requireNonNull(ModelProfileSettings.selected(environment),"영속 추론은 정본 프로필이 필요합니다");document=ModelProfileSettings.document(environment);settings=ModelProfileSettings.settings(selected);
         renderer=new com.nori.ai.gateway.integration.tokenizer.ConfiguredChatTemplateRenderer(settings.tokenCounting().template());
         try{generation=configure(document.generation(),false);embedding=configure(document.embedding(),true);}catch(RuntimeException failure){endpoints.values().forEach(endpoint->endpoint.pool().close());throw failure;}
@@ -51,9 +55,7 @@ final class DurableInferenceRouting implements InferenceClient,AutoCloseable {
     }
     private String revision(){
         if(boundRevision!=null)return boundRevision;
-        String id=requestedRevision!=null?requestedRevision:environment.getProperty("ai.gateway.runtime.configRevision");
-        var values=org.springframework.boot.context.properties.bind.Binder.get(environment).bind("ai.gateway.inference",org.springframework.boot.context.properties.bind.Bindable.mapOf(String.class,Object.class)).orElseThrow(()->new IllegalStateException("추론 설정이 없습니다"));
-        return boundRevision=permits.bindRevision(id,com.nori.ai.gateway.core.registry.SchemaContracts.JSON.writeValueAsString(values));
+        return boundRevision=permits.bindRevision(requestedRevision,inferenceIdentity);
     }
     private InferenceCallHandle acquire(InferenceCallContext context,boolean embed){
         return acquire(context,embed,(embed?embedding:generation).stream().filter(endpoint->!unavailable.contains(endpoint.id())).toList());

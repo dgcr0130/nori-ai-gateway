@@ -58,6 +58,8 @@ public final class JobAdmissionService {
     private final org.springframework.context.ApplicationEventPublisher publisher;
     private final AuditRecorder audit;
     private final com.nori.ai.gateway.core.port.RuntimeReservationPort reservations;
+    private com.nori.ai.gateway.core.feedback.ReviewedGlossary knowledge=(scope,initial)->initial;
+    public JobAdmissionService knowledge(com.nori.ai.gateway.core.feedback.ReviewedGlossary value){knowledge=Objects.requireNonNull(value);return this;}
     private final JsonMapper json=JsonMapper.builder().enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS).build();
     private final java.util.concurrent.atomic.AtomicInteger uniqueFallbacks=new java.util.concurrent.atomic.AtomicInteger();
     public int uniqueFallbackCount(){return uniqueFallbacks.get();}
@@ -79,12 +81,13 @@ public final class JobAdmissionService {
     private Accepted acceptLogged(VerifiedSystemScope scope,AdmissionRequest request,boolean[] replayed){
         if(TransactionSynchronizationManager.isActualTransactionActive())throw new IllegalStateException("접수는 독립 트랜잭션이어야 합니다");
         String digest=digest(request);var fast=lookup.find(scope,request.idempotencyKey(),digest);if(fast.isPresent()){replayed[0]=true;return fast.get();}
+        try{knowledge.ensureReady(scope);}catch(com.nori.ai.gateway.core.feedback.FeedbackFailure unavailable){throw new Rejected(503,"INFERENCE_UNAVAILABLE",60);}
         pause(PausePointRegistry.Point.ADMISSION_FAST_MISS,scope.actorRef().value()+":"+request.idempotencyKey());
         try{return transactions.execute(tx->{
             control.lockControl();
             // READ COMMITTED의 새 문장 snapshot으로 직전 커밋을 먼저 확인합니다.
             var existing=lookup.find(scope,request.idempotencyKey(),digest);if(existing.isPresent()){replayed[0]=true;return existing.get();}
-            if(!recovery.admissionReady())throw new Rejected(503,"INFERENCE_UNAVAILABLE",60);
+            if(!recovery.admissionReady(scope.boundSystem().name()))throw new Rejected(503,"INFERENCE_UNAVAILABLE",60);
             var inferenceBlock=inferenceBlock();if(inferenceBlock.isPresent())throw new Rejected(503,inferenceBlock.get().name(),60);
             int queued=queue.count("QUEUED");
             hooks.ifPresent(TestHookRegistry::beginAdmission);
@@ -100,6 +103,8 @@ public final class JobAdmissionService {
             if(!jobs.insert(scope,new JobRepository.NewJob(jobId,conversation,request.idempotencyKey(),digest,request.path(),messageId,request.requestFields()),request.delegation()))throw new Rejected(404,null,0);
             try { reservations.reserve(scope,jobId); }
             catch(com.nori.ai.gateway.core.port.RuntimeReservationPort.Unavailable unavailable){throw new Rejected(503,unavailable.full()?"QUEUE_FULL":"INFERENCE_UNAVAILABLE",60);}
+            // 활성 전환→시스템 검토→version 잠금과 역순이 되지 않게 예약 뒤 선형화합니다.
+            knowledge.confirmReady(scope);
             if(!events.insert(scope,jobId,"job.queued","{\"jobId\":\""+jobId+"\"}",false))throw new IllegalStateException("접수 이벤트를 저장할 수 없습니다");
             // 같은 접수 tx에서 인입 요청 span의 traceId로 원점을 남깁니다. 실패하면 접수 전체가 되돌아갑니다.
             audit.write(AuditEvent.jobAccepted(scope,io.opentelemetry.api.trace.Span.current().getSpanContext().getTraceId(),conversation,jobId));

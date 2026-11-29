@@ -30,6 +30,7 @@ public final class ReadinessGate implements ApplicationRunner,Ordered {
     /** 모델/문서 준비 실패로 기존 결과·취소·SSE의 API를 Service에서 제거하지 않습니다. */
     public boolean apiReady(){return apiReady;}
     public boolean admissionReady(){return ready&&knowledgeFailures.isEmpty();}
+    public boolean admissionReady(String system){return ready&&!knowledgeFailures.contains(system);}
     public boolean startupReady(){return ready;}
     public void knowledgeUnavailable(String system){knowledgeFailures.add(system);}
     public void knowledgeRestored(String system){knowledgeFailures.remove(system);}

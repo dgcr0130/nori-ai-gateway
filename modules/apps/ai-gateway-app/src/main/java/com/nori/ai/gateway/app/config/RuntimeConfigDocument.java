@@ -216,7 +216,8 @@ public record RuntimeConfigDocument(Map<String, Object> gateway, Capacity capaci
         }
         if (gateway.containsKey("documents")) fields(child(gateway, "documents"), "s3Endpoint", "accessKeyFile", "secretKeyFile", "maxFileBytes", "childMaxChars", "parentMaxChars", "headingMaxChars");
         if (gateway.containsKey("classification")) fields(child(gateway, "classification"), "historyPairs");
-        if (gateway.containsKey("search")) fields(child(gateway, "search"), "semanticCandidates", "keywordCandidates", "identifierCandidates", "rrfK", "evidenceLimit", "verifiedCandidates", "verifiedMinCosine", "minSemanticCosine", "coreTermLimit", "retryCount");
+        if (gateway.containsKey("search")) fields(child(gateway, "search"), "semanticCandidates", "keywordCandidates", "identifierCandidates", "rrfK", "evidenceLimit", "verifiedCandidates", "verifiedMinCosine", "minSemanticCosine", "coreTermLimit", "retryCount", "cpuParallelism", "maxQueuedSearches");
+        if(gateway.containsKey("search")){var search=child(gateway,"search");if(search.containsKey("cpuParallelism"))integer(search.get("cpuParallelism"),1);if(search.containsKey("maxQueuedSearches"))integer(search.get("maxQueuedSearches"),0);}
         if (!gateway.containsKey("systems")) return;
         for (Object entry : child(gateway, "systems").values()) {
             var system = object(entry);

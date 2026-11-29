@@ -26,7 +26,7 @@ public final class RuntimeTestSnapshots {
         gateway.put("capacity",Map.of("maxRunningJobs",n,"maxQueuedJobs",q,"queueWaitLimit",wait+"s","jobLifetimeLimit",lifetime+"s"));
         var limits=new HashMap<String,Long>();
         if(com.nori.ai.gateway.integration.inference.ModelProfileSettings.selected(context.getEnvironment())!=null){
-            gateway.remove("llm");gateway.put("inference",org.springframework.boot.context.properties.bind.Binder.get(context.getEnvironment()).bind("ai.gateway.inference",org.springframework.boot.context.properties.bind.Bindable.mapOf(String.class,Object.class)).orElseThrow(()->new IllegalStateException("시험 프로필이 없습니다")));
+            gateway.remove("llm");gateway.put("inference",com.nori.ai.gateway.integration.inference.ModelProfileSettings.inferenceIdentity(context.getEnvironment()));
             var profile=com.nori.ai.gateway.integration.inference.ModelProfileSettings.document(context.getEnvironment());profile.resourceGroups().forEach((key,group)->limits.put("GROUP:"+key,group.maxConcurrentRequests().longValue()));
             for(var role:List.of(profile.generation(),profile.embedding()))for(var endpoint:role.endpoints())limits.put("ENDPOINT:"+endpoint.id(),endpoint.maxConcurrentRequests().longValue());
         }

@@ -21,7 +21,7 @@ class RepositorySignatureArchTest {
         for (String name : List.of("Queue", "Retention", "Recovery"))
             expected.add("com.nori.ai.gateway.persistence.maintenance." + name + "MaintenanceRepository");
         expected.add("com.nori.ai.gateway.persistence.audit.auth.AuthRejectionAppendRepository");
-        for(String name:List.of("AdmissionLookupRepository","QueueJobRepository","RuntimeReservationRepository","RuntimeConfigRepository","WorkerLeaseRepository"))expected.add("com.nori.ai.gateway.persistence.queue."+name);
+        for(String name:List.of("AdmissionLookupRepository","QueueJobRepository","RuntimeReservationRepository","RuntimeConfigRepository","WorkerLeaseRepository","InferencePermitRepository"))expected.add("com.nori.ai.gateway.persistence.queue."+name);
         for(String name:List.of("InstanceEpochRepository","CacheInvalidationRepository"))expected.add("com.nori.ai.gateway.persistence.queue.recovery."+name);
         expected.add("com.nori.ai.gateway.persistence.retention.SourceRetentionProbeRepository");
         assertThat(allRepositories.stream().map(type -> type.getName())).containsExactlyInAnyOrderElementsOf(expected);

@@ -43,7 +43,11 @@ public final class RuntimeWorkflowFactory implements RuntimeConfigRegistry.Facto
             boolean url=Set.of("backendUrl","baseUrl","s3Endpoint").contains(key);
             if(!file&&!url)throw new IllegalArgumentException("실행 묶음에는 파일·주소 참조만 해석할 수 있습니다");
             String resolved=application.getEnvironment().resolveRequiredPlaceholders(text);
-            if(file&&!java.nio.file.Files.isRegularFile(java.nio.file.Path.of(resolved)))throw new IllegalArgumentException("실행 파일 참조를 확인할 수 없습니다");
+            if(file){
+                var path=java.nio.file.Path.of(resolved);
+                if(!path.isAbsolute()&&Set.of("file","tokenizerFile").contains(key)){path=java.nio.file.Path.of(System.getProperty("aigw.rootDir",".")).resolve(path).normalize();resolved=path.toString().replace('\\','/');}
+                if(!java.nio.file.Files.isRegularFile(path))throw new IllegalArgumentException("실행 파일 참조를 확인할 수 없습니다");
+            }
             if(url){var uri=java.net.URI.create(resolved);if(uri.getHost()==null||uri.getRawUserInfo()!=null||uri.getRawQuery()!=null||uri.getRawFragment()!=null)throw new IllegalArgumentException("실행 주소 참조가 잘못되었습니다");}
             return resolved;
         }
@@ -76,9 +80,11 @@ public final class RuntimeWorkflowFactory implements RuntimeConfigRegistry.Facto
         var executor=core.coreWorkflowExecutor(registry,validator,dispatcher,core.sourceAuthorizationStep(permissions,optional(com.nori.ai.gateway.app.hooks.SeamRegistry.class)),expiry,clock,cache,bean(com.nori.ai.gateway.core.blocks.BlockBuilder.class),records,bean(LogSummarizer.class),bean(com.nori.ai.gateway.core.blocks.GeneralQueryHelpBuilder.class),bean(EvidenceCoverageEvaluator.class));
         var history=new ClassificationInputs(systems,registry,bean(MessageRepository.class),bean(com.nori.ai.gateway.app.web.ResultResponseAssembler.class),env.getProperty("ai.gateway.classification.historyPairs",Integer.class,2),bean(JobRepository.class),bean(com.nori.ai.gateway.core.feedback.ReviewedGlossary.class));
         RevisionInferenceRuntime runtime=null;Optional<ClassificationService> classifier=Optional.empty();Optional<ComposerService> composer=Optional.empty();Optional<WorkflowGrounding> grounding=Optional.empty();
+        var selectedProfile=com.nori.ai.gateway.integration.inference.ModelProfileSettings.selected(env);
+        var embeddingProfile=selectedProfile==null?Optional.<EmbeddingProfile>empty():Optional.of(selectedProfile.embedding());var embeddingSpace=embeddingProfile.map(EmbeddingSpace::of);
         try{
             if("enabled".equals(env.getProperty("ai.gateway.inference.mode"))){
-                runtime=new RevisionInferenceRuntime(env,bean(GenerationSemaphore.class),(transport,counter)->optional(com.nori.ai.gateway.app.hooks.LlmScriptRegistry.class).<com.nori.ai.gateway.integration.inference.ChatTransport>map(scripts->new com.nori.ai.gateway.app.hooks.ScriptedChatTransport(transport,scripts,counter)).orElse(transport),revision,optional(InferencePermitPort.class).orElse(null));var inf=runtime.client;var policy=runtime.settings.policy();var counter=runtime.counter;var tokenizer=runtime.tokenizer;
+                runtime=new RevisionInferenceRuntime(env,bean(GenerationSemaphore.class),(transport,counter)->optional(com.nori.ai.gateway.app.hooks.LlmScriptRegistry.class).<com.nori.ai.gateway.integration.inference.ChatTransport>map(scripts->new com.nori.ai.gateway.app.hooks.ScriptedChatTransport(transport,scripts,counter)).orElse(transport),revision,optional(InferencePermitPort.class).orElse(null),SchemaContracts.JSON.writeValueAsString(original.get("inference")));var inf=runtime.client;var policy=runtime.settings.policy();var counter=runtime.counter;var tokenizer=runtime.tokenizer;
                 var observer=optional(LlmCallObserver.class).orElse(LlmCallObserver.NONE);
                 var llmAudit=new LlmCallAuditRecorder(audit,runtime.settings.generationModel(),Map.of(CallType.CLASSIFY,"classify-v4",CallType.COMPOSER,"compose-v1"));
                 classifier=Optional.of(new ClassificationService(inf,policy,tokenizer::countText,counter,expiry,observer,llmAudit,(String)resources.get("classify"),history));
@@ -87,7 +93,7 @@ public final class RuntimeWorkflowFactory implements RuntimeConfigRegistry.Facto
                 var compose=new ComposerService(inf,new PromptReducer(counter,policy),policy,tokenizer::countText,expiry,observer,llmAudit,(String)resources.get("compose"),bean(SearchLanguage.class),fingerprint,presentations,(String)resources.get("grounded"));composer=Optional.of(compose);
                 var projects=new HashMap<String,String>();sources.scopes().getObject().repositories().forEach(repo->projects.put(repo.sourceRepo(),repo.projectId()));
                 var inputs=new GroundingInputs(systems,registry,sanitizer,projects,bean(com.nori.ai.gateway.core.feedback.ReviewedGlossary.class),history);
-                var search=core.documentSearch(bean(DocumentIndexRepository.class),bean(com.nori.ai.gateway.persistence.knowledge.MemoryDocumentKeywordIndex.class),inf);
+                var search=core.documentSearch(bean(DocumentIndexRepository.class),bean(com.nori.ai.gateway.persistence.knowledge.MemoryDocumentKeywordIndex.class),inf,bean(SearchExecution.class),embeddingSpace.orElse(null));
                 var budget=new WorkflowGrounding.TransmissionBudget(){public boolean fits(com.nori.ai.gateway.core.job.JobContext job,List<EvidenceUnit> units,Optional<ClassificationService.HistoryPair> pairs){return compose.fitsGrounded(job,units,pairs);}public boolean fits(com.nori.ai.gateway.core.job.JobContext job,List<EvidenceUnit> units,Optional<ClassificationService.HistoryPair> pairs,List<ComposerService.CoverageDigest> coverage){return compose.fitsGrounded(job,units,pairs,coverage);}};
                 grounding=Optional.of(new WorkflowGrounding(search,bean(SearchLanguage.class),core.searchSettings(env),new EvidenceSelection(tokenizer::countText,policy.evidenceTokens()),inputs,clock,expiry,budget));
             }
@@ -95,7 +101,15 @@ public final class RuntimeWorkflowFactory implements RuntimeConfigRegistry.Facto
             var workflow=(com.nori.ai.gateway.core.job.WorkflowExecutor)application.getAutowireCapableBeanFactory().initializeBean(adapter,"runtimeWorkflow-"+revision);
             var finalRuntime=runtime;var finalClassifier=classifier;
             var mode=com.nori.ai.gateway.core.job.InferenceMode.valueOf(env.getRequiredProperty("ai.gateway.inference.mode").toUpperCase(java.util.Locale.ROOT));
-            return new RuntimeConfigRegistry.Bundle(){public GatewaySystemsProperties systems(){return systems;}public Optional<ClassificationService> classifier(){return finalClassifier;}public com.nori.ai.gateway.core.job.InferenceMode mode(){return mode;}public com.nori.ai.gateway.core.job.WorkflowExecutor workflow(){return workflow;}public Optional<InferenceClient> inference(){return finalRuntime==null?Optional.empty():Optional.of(finalRuntime.client);}public void close(){if(finalRuntime!=null)finalRuntime.close();}};
+            return new RuntimeConfigRegistry.Bundle(){public GatewaySystemsProperties systems(){return systems;}public Optional<ClassificationService> classifier(){return finalClassifier;}public com.nori.ai.gateway.core.job.InferenceMode mode(){return mode;}public com.nori.ai.gateway.core.job.WorkflowExecutor workflow(){return workflow;}public Optional<InferenceClient> inference(){return finalRuntime==null?Optional.empty():Optional.of(finalRuntime.client);}public org.springframework.core.env.Environment environment(){return env;}public Optional<EmbeddingProfile> embeddingProfile(){return embeddingProfile;}public Optional<EmbeddingSpace> embeddingSpace(){return embeddingSpace;}
+                public RuntimeConfigRegistry.Reference bindKnowledge(com.nori.ai.gateway.core.scope.VerifiedSystemScope scope){return bindKnowledge(scope,new com.nori.ai.gateway.core.job.CancellationToken());}
+                public RuntimeConfigRegistry.Reference bindKnowledge(com.nori.ai.gateway.core.scope.VerifiedSystemScope scope,com.nori.ai.gateway.core.job.CancellationToken cancellation){
+                    if(scope.execution()==null||embeddingSpace().isEmpty())return ()->{};
+                    var store=bean(DocumentIndexRepository.class);var bundle=store.bindJob(scope,embeddingSpace().get());if(bundle.isEmpty())return ()->{};
+                    var index=bean(com.nori.ai.gateway.persistence.knowledge.MemoryDocumentKeywordIndex.class);
+                    return index.retain(scope,bundle.get().id(),()->store.load(scope,bundle.get().id()),cancellation)::close;
+                }
+                public void close(){if(finalRuntime!=null)finalRuntime.close();}};
         }catch(RuntimeException failure){if(runtime!=null)runtime.close();throw failure;}
     }
 }

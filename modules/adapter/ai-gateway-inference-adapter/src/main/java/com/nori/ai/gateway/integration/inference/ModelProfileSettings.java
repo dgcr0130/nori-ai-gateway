@@ -68,6 +68,17 @@ public final class ModelProfileSettings {
         return new Selected(generation, embedding, endpoint, embeddingEndpoint, Math.min(endpoint.maxConcurrentRequests(), group.maxConcurrentRequests()));
     }
 
+    /** 선언된 배열을 Object map의 숫자 키로 바꾸지 않고 부트 identity를 한 번 고정합니다. */
+    @SuppressWarnings({"unchecked","rawtypes"})
+    public static Map<String,Object> inferenceIdentity(Environment environment){
+        var binder=new Binder(org.springframework.boot.context.properties.source.ConfigurationPropertySources.get(environment),org.springframework.boot.context.properties.bind.PlaceholdersResolver.NONE);var values=new java.util.LinkedHashMap<>(binder.bind("ai.gateway.inference",Bindable.mapOf(String.class,Object.class)).orElseThrow(ModelProfileSettings::invalid));
+        for(String role:List.of("generation","embedding")){
+            var settings=new java.util.LinkedHashMap<>((Map<String,Object>)values.get(role));
+            var endpoints=binder.bind("ai.gateway.inference."+role+".endpoints",Bindable.listOf(Map.class)).orElseThrow(ModelProfileSettings::invalid);
+            settings.put("endpoints",endpoints);values.put(role,settings);
+        }
+        return Map.copyOf(values);
+    }
     public static Document document(Environment environment) {
         return Binder.get(environment).bind("ai.gateway.inference",Bindable.of(Document.class)).orElseThrow(ModelProfileSettings::invalid);
     }

@@ -18,9 +18,22 @@ import java.util.*;
 /** DB 정본에서 준비한 메모리 색인을 접수 전에 교체하며 디스크 파일을 만들지 않습니다. */
 public final class MemoryDocumentKeywordIndex implements DocumentKeywordIndex, SearchLanguage, AutoCloseable {
     private final Map<String,MemorySet> active=new HashMap<>();
+    private final Map<String,MemorySet> snapshots=new HashMap<>();
+    private final java.util.function.Consumer<UUID> searchObservation;
+    private final SearchExecution preparation;private final boolean ownPreparation;
+    private final Map<String,Load> loading=new HashMap<>();
+    private final Set<Thread> loaders=java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private final java.util.concurrent.atomic.AtomicLong preparations=new java.util.concurrent.atomic.AtomicLong();
+    private static final class Load {final java.util.concurrent.CompletableFuture<MemorySet> future=new java.util.concurrent.CompletableFuture<>();final com.nori.ai.gateway.core.job.CancellationToken cancellation=new com.nori.ai.gateway.core.job.CancellationToken();int waiters;MemorySet memory;}
+    public MemoryDocumentKeywordIndex(){this(id->{},new SearchExecution(Runtime.getRuntime().availableProcessors(),Runtime.getRuntime().availableProcessors()),true);}
+    public static MemoryDocumentKeywordIndex observed(java.util.function.Consumer<UUID> observation){return new MemoryDocumentKeywordIndex(observation,new SearchExecution(Runtime.getRuntime().availableProcessors(),Runtime.getRuntime().availableProcessors()),true);}
+    public static MemoryDocumentKeywordIndex withExecutor(SearchExecution executor){return new MemoryDocumentKeywordIndex(id->{},executor,false);}
+    private MemoryDocumentKeywordIndex(java.util.function.Consumer<UUID> observation,SearchExecution executor,boolean own){searchObservation=Objects.requireNonNull(observation);preparation=Objects.requireNonNull(executor);ownPreparation=own;}
+    private boolean closed;
+    private static String key(String system,UUID id){return system+":"+id;}
     private static final class MemorySet implements Prepared {
         final String system; final UUID bundleId; final ByteBuffersDirectory directory;
-        final DirectoryReader reader; final KoreanAnalyzer analyzer; boolean installed;
+        final DirectoryReader reader; final KoreanAnalyzer analyzer; boolean installed; int references; boolean retired,disposed;long activationEpoch;
         final DocumentCorpus.Bundle bundle;
         final Map<UUID,DocumentSearch.Hit> hits=new HashMap<>();
         MemorySet(String system,DocumentCorpus.Bundle bundle,ByteBuffersDirectory directory,DirectoryReader reader,KoreanAnalyzer analyzer) {
@@ -30,9 +43,18 @@ public final class MemoryDocumentKeywordIndex implements DocumentKeywordIndex, S
                     hits.put(child.id(),new DocumentSearch.Hit(parent,child,doc.permissions()));
         }
         @Override public void close() { if(!installed)dispose(); }
-        void dispose() { try { reader.close();directory.close();analyzer.close(); } catch(IOException failure) {com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(MemoryDocumentKeywordIndex.class.getName()),"MEMORY_DOCUMENT_KEYWORD_INDEX_FAILED",failure); throw new IllegalStateException("메모리 색인을 정리할 수 없습니다"); } }
+        void dispose() { if(disposed)return;disposed=true;try(var ownedAnalyzer=analyzer;var ownedDirectory=directory;var ownedReader=reader) { } catch(IOException failure) {com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(MemoryDocumentKeywordIndex.class.getName()),"MEMORY_DOCUMENT_KEYWORD_INDEX_FAILED",failure); throw new IllegalStateException("메모리 색인을 정리할 수 없습니다"); } }
     }
-    @Override public Prepared prepare(VerifiedSystemScope scope,DocumentCorpus.Bundle bundle) {
+    @Override public Prepared prepare(VerifiedSystemScope scope,DocumentCorpus.Bundle bundle) {return prepareBounded(scope,bundle,new com.nori.ai.gateway.core.job.CancellationToken());}
+    private MemorySet prepareBounded(VerifiedSystemScope scope,DocumentCorpus.Bundle bundle,com.nori.ai.gateway.core.job.CancellationToken cancellation){
+        // 취소와 결과 생성이 겹쳐도 생성된 reader의 소유권을 잃지 않습니다.
+        class Handoff {MemorySet result;boolean abandoned;synchronized void offer(MemorySet value){if(abandoned)value.close();else result=value;}synchronized MemorySet take(){var value=result;result=null;return value;}synchronized void abandon(){abandoned=true;if(result!=null){result.close();result=null;}}}
+        var handoff=new Handoff();
+        try{preparation.executeAdmitted(scope,cancellation,()->{handoff.offer(prepareDirect(scope,bundle));return true;});return handoff.take();}
+        catch(RuntimeException|Error failure){handoff.abandon();throw failure;}
+    }
+    private MemorySet prepareDirect(VerifiedSystemScope scope,DocumentCorpus.Bundle bundle) {
+        preparations.incrementAndGet();
         var directory=new ByteBuffersDirectory();var analyzer=new KoreanAnalyzer();
         try {
             try(var writer=new IndexWriter(directory,new IndexWriterConfig(analyzer))) {
@@ -55,23 +77,82 @@ public final class MemoryDocumentKeywordIndex implements DocumentKeywordIndex, S
         row.add(new StringField("id",id.toString(),Field.Store.YES));row.add(new StringField("kind",kind,Field.Store.YES));
         for(var permission:permissions)row.add(new StringField("permission",permission,Field.Store.YES));row.add(new TextField("body",body,Field.Store.NO));return row;
     }
-    @Override public synchronized void install(VerifiedSystemScope scope,Prepared prepared) {
-        if(!(prepared instanceof MemorySet memory)||!memory.system.equals(scope.boundSystem().name())||memory.installed)throw new IllegalArgumentException("색인 시스템이 일치하지 않습니다");
-        var previous=active.put(memory.system,memory);memory.installed=true;if(previous!=null)previous.dispose();
+    @Override public void install(VerifiedSystemScope scope,Prepared prepared) {
+        MemorySet dispose=null;
+        synchronized(this) {
+            if(closed||!(prepared instanceof MemorySet memory)||!memory.system.equals(scope.boundSystem().name())||memory.installed)throw new IllegalArgumentException("색인 시스템이 일치하지 않습니다");
+            var current=active.get(memory.system);if(current!=null&&current.activationEpoch>memory.activationEpoch)return;
+            var existing=snapshots.get(key(memory.system,memory.bundleId));
+            if(existing!=null){existing.activationEpoch=Math.max(existing.activationEpoch,memory.activationEpoch);memory.dispose();memory.installed=true;var previous=active.put(memory.system,existing);existing.retired=false;if(previous!=null&&previous!=existing){previous.retired=true;if(previous.references==0){snapshots.remove(key(previous.system,previous.bundleId));dispose=previous;}}}
+            else {var previous=active.put(memory.system,memory);memory.installed=true;snapshots.put(key(memory.system,memory.bundleId),memory);if(previous!=null){previous.retired=true;if(previous.references==0){snapshots.remove(key(previous.system,previous.bundleId));dispose=previous;}}}
+        }
+        if(dispose!=null)dispose.dispose();
     }
+    @Override public void install(VerifiedSystemScope scope,Prepared prepared,Active identity){
+        if(!(prepared instanceof MemorySet memory)||!memory.bundleId.equals(identity.id()))throw new IllegalArgumentException("활성 묶음 관측이 다릅니다");memory.activationEpoch=identity.epoch();install(scope,prepared);
+    }
+    @Override public void observeActive(VerifiedSystemScope scope,Active identity){activateCached(scope,identity);}
+    public boolean activateCached(VerifiedSystemScope scope,Active identity){
+        MemorySet dispose=null;synchronized(this){var memory=snapshots.get(key(scope.boundSystem().name(),identity.id()));if(memory==null)return false;var previous=active.get(memory.system);
+            if(previous!=null&&previous.activationEpoch>identity.epoch())return true;
+            memory.activationEpoch=identity.epoch();memory.retired=false;active.put(memory.system,memory);
+            if(previous!=null&&previous!=memory){previous.retired=true;if(previous.references==0){snapshots.remove(key(previous.system,previous.bundleId));dispose=previous;}}
+        }if(dispose!=null)dispose.dispose();return true;
+    }
+    public synchronized long activationEpoch(VerifiedSystemScope scope){var memory=active.get(scope.boundSystem().name());return memory==null?0:memory.activationEpoch;}
+    /** 명시한 불변 묶음을 참조합니다. 설치/참조 증감 외에는 전역 모니터를 잡지 않습니다. */
+    @Override public Snapshot acquire(VerifiedSystemScope scope,UUID id) {
+        final MemorySet memory;
+        synchronized(this){memory=snapshots.get(key(scope.boundSystem().name(),id));if(closed||memory==null||memory.disposed)throw new IllegalStateException("검색 snapshot이 준비되지 않았습니다");memory.references++;}
+        return new Snapshot(){private boolean released;public DocumentCorpus.Bundle bundle(){if(released)throw new IllegalStateException("검색 참조가 종료되었습니다");return memory.bundle;}
+            public void close(){boolean dispose=false;synchronized(MemoryDocumentKeywordIndex.this){if(released)return;released=true;memory.references--;if(memory.references==0&&memory.retired){snapshots.remove(key(memory.system,memory.bundleId));dispose=true;}}if(dispose)memory.dispose();}};
+    }
+    /** 옛 Job의 로컬 준비는 현재 가용성 포인터를 되돌리지 않습니다. */
+    public Snapshot retain(VerifiedSystemScope scope,UUID id,java.util.function.Supplier<DocumentCorpus.Bundle> loader){return retain(scope,id,loader,new com.nori.ai.gateway.core.job.CancellationToken());}
+    public Snapshot retain(VerifiedSystemScope scope,DocumentCorpus.Bundle bundle){return retain(scope,bundle.id(),()->bundle);}
+    /** 같은 cold 묶음의 DB load/CPU 준비는 한 주체만 수행하고 각 Job은 자기 기한·취소로 기다립니다. */
+    @Override public Snapshot retain(VerifiedSystemScope scope,UUID id,java.util.function.Supplier<DocumentCorpus.Bundle> loader,com.nori.ai.gateway.core.job.CancellationToken cancellation){
+        final Load entry;boolean start=false;String key=key(scope.boundSystem().name(),id);
+        synchronized(this){if(closed)throw new IllegalStateException("색인이 종료되었습니다");if(snapshots.containsKey(key))return acquire(scope,id);var current=loading.get(key);if(current==null){current=new Load();loading.put(key,current);start=true;}entry=current;entry.waiters++;}
+        if(start){var worker=Thread.ofVirtual().name("rag-snapshot-load").unstarted(()->load(scope,id,loader,key,entry));loaders.add(worker);worker.start();}
+        try{for(;;){if(cancellation.localRemaining(java.time.Duration.ofDays(1)).isZero())throw new IllegalStateException("색인 준비 대기가 취소·만료되었습니다");try{entry.future.get(Math.max(1,cancellation.localRemaining(java.time.Duration.ofMillis(100)).toMillis()),java.util.concurrent.TimeUnit.MILLISECONDS);return acquire(scope,id);}catch(java.util.concurrent.TimeoutException waiting){/* 다른 대기자의 준비 소유는 취소하지 않습니다. */}}}
+        catch(InterruptedException interrupted){Thread.currentThread().interrupt();throw new IllegalStateException("색인 준비 대기가 중단되었습니다",interrupted);}
+        catch(java.util.concurrent.ExecutionException failed){if(failed.getCause() instanceof RuntimeException runtime)throw runtime;if(failed.getCause() instanceof Error error)throw error;throw new IllegalStateException("색인 준비에 실패했습니다",failed.getCause());}
+        finally{MemorySet dispose=null;synchronized(this){entry.waiters--;if(entry.waiters==0){loading.remove(key,entry);if(!entry.future.isDone())entry.cancellation.signal(com.nori.ai.gateway.core.job.CancellationToken.Reason.CANCELLED);if(entry.memory!=null){entry.memory.references--;if(entry.memory.references==0&&entry.memory.retired){snapshots.remove(key,entry.memory);dispose=entry.memory;}}}}if(dispose!=null)dispose.dispose();}
+    }
+    private void load(VerifiedSystemScope scope,UUID id,java.util.function.Supplier<DocumentCorpus.Bundle> loader,String key,Load entry){
+        MemorySet prepared=null;
+        try{entry.cancellation.attachWorker(Thread.currentThread());entry.cancellation.deadline(java.time.Instant.now().plusSeconds(600),java.time.Clock.systemUTC());entry.cancellation.assertLive();var bundle=loader.get();entry.cancellation.assertLive();if(!id.equals(bundle.id()))throw new IllegalStateException("요청한 색인 묶음이 다릅니다");prepared=prepareBounded(scope,bundle,entry.cancellation);
+            synchronized(this){if(closed||entry.waiters==0)throw new IllegalStateException("색인 준비 참조가 종료되었습니다");var memory=snapshots.get(key);if(memory==null){memory=prepared;prepared.installed=true;prepared.retired=true;snapshots.put(key,prepared);}memory.references++;entry.memory=memory;entry.future.complete(memory);}
+        }catch(RuntimeException|Error failed){entry.future.completeExceptionally(failed);}
+        finally{if(prepared!=null)prepared.close();loaders.remove(Thread.currentThread());}
+    }
+    public synchronized int pendingSnapshotWaiters(VerifiedSystemScope scope,UUID id){var load=loading.get(key(scope.boundSystem().name(),id));return load==null?0:load.waiters;}
+    public long preparationCount(){return preparations.get();}
+    public int loaderCount(){return loaders.size();}
+    public synchronized int snapshotCount(){return snapshots.size();}
+    public synchronized int references(VerifiedSystemScope scope,UUID id){var memory=snapshots.get(key(scope.boundSystem().name(),id));return memory==null?0:memory.references;}
     /** DB의 현재 활성 묶음과 메모리 묶음이 다르면 오래된 자료로 검색하지 않습니다. */
-    public synchronized DocumentSearch.Round search(VerifiedSystemScope scope,String query,List<String> targets,float[] vector,SearchSettings settings,DocumentCorpus.Bundle current) {
+    public DocumentSearch.Round search(VerifiedSystemScope scope,String query,List<String> targets,float[] vector,SearchSettings settings,DocumentCorpus.Bundle current) {
         return search(scope,query,query,targets,vector,vector,settings,current);
     }
-    public synchronized DocumentSearch.Round search(VerifiedSystemScope scope,String query,String question,List<String> targets,float[] vector,float[] questionVector,SearchSettings settings,DocumentCorpus.Bundle current) {
-        var memory=active.get(scope.boundSystem().name());
-        if(memory==null||!memory.bundleId.equals(current.id())||!memory.bundle.embeddingModel().equals(current.embeddingModel())
-                ||memory.bundle.dimension()!=current.dimension()||!memory.bundle.configSha256().equals(current.configSha256()))
-            throw new IllegalStateException("활성 검색 묶음이 일치하지 않습니다");
+    public DocumentSearch.Round search(VerifiedSystemScope scope,String query,String question,List<String> targets,float[] vector,float[] questionVector,SearchSettings settings,DocumentCorpus.Bundle current) {
+        try(var snapshot=acquire(scope,current.id())) {
+            return searchSnapshot(scope,query,question,targets,vector,questionVector,settings,current,snapshot);
+        }
+    }
+    private DocumentSearch.Round searchSnapshot(VerifiedSystemScope scope,String query,String question,List<String> targets,float[] vector,float[] questionVector,SearchSettings settings,DocumentCorpus.Bundle current,Snapshot snapshot) {
+        final MemorySet memory;
+        synchronized(this){memory=snapshots.get(key(scope.boundSystem().name(),snapshot.bundle().id()));}
+        if(!Objects.equals(memory.bundle.space(),current.space())||memory.bundle.dimension()!=current.dimension())throw new IllegalStateException("검색 벡터 공간이 일치하지 않습니다");
+        searchObservation.accept(memory.bundleId);
         validateVector(vector,current.dimension());
         validateVector(questionVector,current.dimension());
-        var allowed=memory.hits.values().stream().filter(h->scope.perm().containsAll(h.permissions())).sorted(RankFusion.ORDER).toList();
-        var cosine=new HashMap<UUID,Double>();for(var hit:allowed)cosine.put(hit.child().id(),cosine(vector,hit.child().embedding()));
+        var available=current.documents().stream().filter(d->d.issues().isEmpty()&&scope.perm().containsAll(d.permissions())).map(d->d.bucket()+"\u0000"+d.objectKey()+"\u0000"+d.revision()).collect(java.util.stream.Collectors.toSet());
+        var allowed=memory.hits.values().stream().filter(h->scope.perm().containsAll(h.permissions()))
+            .filter(h->current.space()==null||available.contains(h.child().location().bucket()+"\u0000"+h.child().location().objectKey()+"\u0000"+h.child().location().revision()))
+            .sorted(RankFusion.ORDER).toList();
+        var cosine=new HashMap<UUID,Double>();for(var hit:allowed){if(Thread.currentThread().isInterrupted())throw new IllegalStateException("검색이 취소되었습니다");cosine.put(hit.child().id(),cosine(vector,hit.child().embedding()));}
         var semantic=allowed.stream().filter(h->cosine.get(h.child().id())>=settings.minSemanticCosine())
             .sorted(Comparator.<DocumentSearch.Hit>comparingDouble(h->cosine.get(h.child().id())).reversed().thenComparing(RankFusion.ORDER)).limit(settings.semanticCandidates()).toList();
         var identifiers=SearchText.identifiers(query,targets);
@@ -81,7 +162,7 @@ public final class MemoryDocumentKeywordIndex implements DocumentKeywordIndex, S
         try {
             var words=new LinkedHashSet<String>();
             try(var stream=memory.analyzer.tokenStream("body",SearchText.normalize(query))) {
-                var term=stream.addAttribute(CharTermAttribute.class);stream.reset();while(stream.incrementToken())words.add(term.toString());stream.end();
+                var term=stream.addAttribute(CharTermAttribute.class);stream.reset();while(stream.incrementToken()){if(Thread.currentThread().isInterrupted())throw new IllegalStateException("검색이 취소되었습니다");words.add(term.toString());}stream.end();
             }
             if(!words.isEmpty()&&!allowed.isEmpty()) {
                 // 사용자 검색 문법은 파싱하지 않습니다. 분석한 토큰만 SHOULD 절로 사용합니다.
@@ -149,5 +230,9 @@ public final class MemoryDocumentKeywordIndex implements DocumentKeywordIndex, S
         }
         return states;
     }
-    @Override public synchronized void close() { for(var value:active.values())value.dispose();active.clear(); }
+    @Override public void close() {
+        var dispose=new ArrayList<MemorySet>();synchronized(this){closed=true;active.clear();for(var entry:loading.values()){entry.cancellation.signal(com.nori.ai.gateway.core.job.CancellationToken.Reason.CANCELLED);entry.future.completeExceptionally(new IllegalStateException("색인이 종료되었습니다"));}for(var value:List.copyOf(snapshots.values())){value.retired=true;if(value.references==0){snapshots.remove(key(value.system,value.bundleId));dispose.add(value);}}}
+        dispose.forEach(MemorySet::dispose);for(var worker:List.copyOf(loaders)){worker.interrupt();try{if(!worker.join(java.time.Duration.ofSeconds(5)))throw new IllegalStateException("색인 준비가 종료되지 않았습니다");}catch(InterruptedException interrupted){Thread.currentThread().interrupt();throw new IllegalStateException("색인 종료가 중단되었습니다",interrupted);}}
+        if(ownPreparation)preparation.close();
+    }
 }

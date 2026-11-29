@@ -52,6 +52,7 @@ public final class JobWorker {
 
             var scope=scopes.forWorker(job);org.slf4j.MDC.put("ownerSystem",scope.boundSystem().name());
             com.nori.ai.gateway.core.logging.DiagnosticLog.event(System.getLogger(getClass().getName()),System.Logger.Level.INFO,"JOB_STARTED","jobId",job.jobId(),"mode",activeMode,"system",scope.boundSystem());
+            try(var knowledge=handle==null?null:handle.bundle().bindKnowledge(scope,token)) {
             var persisted=jobs.find(scope,job.jobId());
             if(persisted.isEmpty())return;
             if(persisted.get().cancelRequestedAt()!=null)token.signal(CancellationToken.Reason.CANCELLED);
@@ -90,6 +91,7 @@ public final class JobWorker {
                     }
                     }
                 }
+            }
             }
         }catch(InterruptedException interrupted){com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(JobWorker.class.getName()),"JOB_WORKER_FAILED",interrupted);
             if(token.reason().isEmpty())token.signal(CancellationToken.Reason.OWNER_LOST);

@@ -34,10 +34,12 @@ public final class DocumentCorpus {
         public Answer { locations = List.copyOf(locations); permissions = Set.copyOf(permissions); embedding = embedding.clone(); }
         @Override public float[] embedding() { return embedding.clone(); }
     }
-    public record Bundle(UUID id, String embeddingModel, int dimension, String configSha256, List<Document> documents, List<Answer> answers) {
+    public record Bundle(UUID id, String embeddingModel, int dimension, String configSha256, List<Document> documents, List<Answer> answers,EmbeddingSpace space) {
+        public Bundle(UUID id,String model,int dimension,String sha,List<Document> documents,List<Answer> answers){this(id,model,dimension,sha,documents,answers,null);}
         public Bundle {
             if (dimension < 1 || embeddingModel == null || embeddingModel.isBlank() || configSha256 == null || !configSha256.matches("[0-9a-f]{64}")) throw new IllegalArgumentException("색인 설정이 잘못되었습니다");
             documents = List.copyOf(documents); answers = List.copyOf(answers);
+            if(space!=null&&space.dimension()!=dimension)throw new IllegalArgumentException("색인 공간 차원이 다릅니다");
         }
     }
 }

@@ -245,7 +245,7 @@ class AppContextWiringIT extends StackContextSupport {
         startApplication();
         assertThat(context.getBeansOfType(org.flywaydb.core.Flyway.class)).isEmpty();
         assertThat(context.getBean(org.springframework.jdbc.core.simple.JdbcClient.class).sql("SELECT version FROM gw_flyway.flyway_schema_history WHERE success AND version IS NOT NULL ORDER BY installed_rank")
-            .query(String.class).list()).containsExactly("1","2","3","3.1","4","5","7","8","9","10","11");
+            .query(String.class).list()).containsExactly("1","2","3","3.1","4","5","7","8","9","10","11","12");
     }
 
     // ---- P14 Source 생산 조립: 같은 Registrar·factory에 명시 snapshot을 공급한다(운영 classpath 파일·전역 cache·env override 없음) ----

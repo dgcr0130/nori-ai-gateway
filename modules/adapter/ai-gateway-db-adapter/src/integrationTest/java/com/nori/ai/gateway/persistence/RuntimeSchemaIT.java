@@ -41,7 +41,7 @@ class RuntimeSchemaIT extends PgIntegrationSupport {
             db.bootstrap();db.flywayConfiguration().target("8").load().migrate();var h=new Harness(db);h.seed("legacy","legacy-conversation");
             h.jdbc.sql("INSERT INTO gw.job_event(job_id,owner_system,type,payload,created_at) VALUES('legacy','TC','job.queued','{}',:now)").param("now",java.sql.Timestamp.from(NOW)).update();
             var before=h.jdbc.sql("SELECT version,checksum FROM gw_flyway.flyway_schema_history WHERE success AND version IS NOT NULL ORDER BY installed_rank").query().listOfRows();db.migrate();
-            assertThat(h.jdbc.sql("SELECT version,checksum FROM gw_flyway.flyway_schema_history WHERE success AND version NOT IN ('9','10','11') ORDER BY installed_rank").query().listOfRows()).isEqualTo(before);
+            assertThat(h.jdbc.sql("SELECT version,checksum FROM gw_flyway.flyway_schema_history WHERE success AND version NOT IN ('9','10','11','12') ORDER BY installed_rank").query().listOfRows()).isEqualTo(before);
             assertThat(h.value("SELECT event_seq FROM gw.job_event WHERE job_id='legacy'")).isOne();
             assertThat(new com.nori.ai.gateway.persistence.schema.SchemaVersionGuard(h.jdbc)).satisfies(guard->assertThatThrownBy(guard::verify).hasMessageContaining("기존 대기 전환"));
             h.prepare("base",5,0);assertThat(h.config.begin("bootstrap","request",0,"base",null)).isTrue();

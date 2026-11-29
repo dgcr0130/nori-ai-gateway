@@ -25,6 +25,8 @@ public final class CancellationToken {
         Runnable check;synchronized(this){if(reason!=null)return Duration.ZERO;check=ownership;}
         check.run();return timeRemaining(limit);
     }
+    /** 로컬 CPU/큐 대기는 lease monitor의 취소를 받습니다. 실제 작업/외부 호출 진입에서는 assertLive로 소유권을 다시 확인합니다. */
+    public Duration localRemaining(Duration limit){return timeRemaining(limit);}
     private synchronized Duration timeRemaining(Duration limit) {
         if (reason != null) return Duration.ZERO;
         if (deadline == null) return limit;

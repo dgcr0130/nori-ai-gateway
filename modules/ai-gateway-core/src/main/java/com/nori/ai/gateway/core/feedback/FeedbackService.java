@@ -17,12 +17,18 @@ public final class FeedbackService {
     private final ContentSanitizer sanitizer;
     private final SentenceEvidenceCheck check;
     private final BiFunction<VerifiedSystemScope,String,float[]> embed;
+    public interface Review extends AutoCloseable {float[] embed(String text,FeedbackStore.Documents documents);@Override void close();}
+    @FunctionalInterface public interface ReviewFactory {Review open(VerifiedSystemScope scope);}
+    private ReviewFactory reviews;
     private final Consumer<VerifiedSystemScope> changed;
     public FeedbackService(FeedbackStore store,ContentSanitizer sanitizer,SearchLanguage language,Function<String,float[]> embed,Consumer<VerifiedSystemScope> changed) {
         this(store,sanitizer,language,(scope,text)->embed.apply(text),changed);
     }
     public FeedbackService(FeedbackStore store,ContentSanitizer sanitizer,SearchLanguage language,BiFunction<VerifiedSystemScope,String,float[]> embed,Consumer<VerifiedSystemScope> changed) {
         this.store=store;this.sanitizer=sanitizer;this.check=new SentenceEvidenceCheck(language);this.embed=embed;this.changed=changed;
+    }
+    public static FeedbackService reviewing(FeedbackStore store,ContentSanitizer sanitizer,SearchLanguage language,ReviewFactory factory,Consumer<VerifiedSystemScope> changed){
+        var service=new FeedbackService(store,sanitizer,language,(scope,text)->{throw new IllegalStateException("검토 참조가 없습니다");},changed);service.reviews=factory;return service;
     }
     public FeedbackStore.Feedback evaluate(VerifiedSystemScope scope,String answerId,JsonNode input) {
         fields(input,Set.of("rating","comment"));String rating=text(input.get("rating"),1,4),comment=text(input.get("comment"),0,2000);
@@ -35,8 +41,15 @@ public final class FeedbackService {
         if(!version.isIntegralNumber()||!version.canConvertToInt()||version.asInt()<1)throw FeedbackFailure.invalid();
         if(version.asInt()!=detail.feedback().version()||!detail.feedback().state().equals("OPEN"))throw FeedbackFailure.conflict();
         String cause=text(input.get("cause"),1,16);if(!Set.of("DOCUMENT","RETRIEVAL","ANSWER","REJECT").contains(cause))throw FeedbackFailure.invalid();
-        JsonNode submitted=input.get("action");boolean liveOnly=!detail.evidence().isEmpty();
+        boolean liveOnly=!detail.evidence().isEmpty();
         for(var evidence:detail.evidence())if(evidence.path("sourceType").asString().equals("DOCUMENT"))liveOnly=false;
+        // 현재 열람/충돌 검사를 먼저 유지합니다. 실제 임베딩이 필요한 검토만 시작 revision 참조를 잡습니다.
+        try(var review=reviews!=null&&!liveOnly&&!Set.of("REJECT","DOCUMENT").contains(cause)?reviews.open(scope):null){
+            return resolveAction(scope,id,input,initialGlossary,review,detail,version.asInt(),cause,liveOnly);
+        }
+    }
+    private FeedbackStore.Feedback resolveAction(VerifiedSystemScope scope,UUID id,JsonNode input,Map<String,String> initialGlossary,Review review,FeedbackStore.Detail detail,int version,String cause,boolean liveOnly) {
+        JsonNode submitted=input.get("action");
         var action=SchemaContracts.JSON.createObjectNode();FeedbackStore.Correction correction=null;
         if(liveOnly||cause.equals("REJECT")) {
             fields(submitted,Set.of("note"));action.put("note",mask(text(submitted.get("note"),1,2000)));
@@ -89,13 +102,13 @@ public final class FeedbackService {
             if(documents!=null)for(var unit:documents.units())permissions.addAll(unit.permissions());
             float[] vector=new float[0];
             if(!cause.equals("DOCUMENT")) {
-                vector=embed.apply(scope,detail.question());
+                vector=review==null?embed.apply(scope,detail.question()):review.embed(detail.question(),documents);
                 if(vector==null||vector.length!=documents.dimension())throw new FeedbackFailure(503,"KNOWLEDGE_UNAVAILABLE");
                 for(float value:vector)if(!Float.isFinite(value))throw new FeedbackFailure(503,"KNOWLEDGE_UNAVAILABLE");
             }
             if(documents!=null)correction=new FeedbackStore.Correction(documents,locations,List.copyOf(permissions),vector);
         }
-        var result=store.resolve(scope,id,version.asInt(),cause,action,correction,initialGlossary);changed.accept(scope);return result;
+        var result=store.resolve(scope,id,version,cause,action,correction,initialGlossary);changed.accept(scope);return result;
     }
     public static void fields(JsonNode value,Set<String> expected) {
         if(value==null||!value.isObject()||value.size()!=expected.size()||!expected.stream().allMatch(value::has))throw FeedbackFailure.invalid();

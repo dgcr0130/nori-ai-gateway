@@ -16,7 +16,8 @@ public interface FeedbackStore {
         public Detail { reviews=List.copyOf(reviews); }
         @Override public String toString(){return "Detail[보호됨]";}
     }
-    record Documents(UUID bundleId,String model,int dimension,String configSha256,List<EvidenceUnit> units) {
+    record Documents(UUID bundleId,String model,int dimension,String configSha256,List<EvidenceUnit> units,EmbeddingSpace space) {
+        public Documents(UUID id,String model,int dimension,String sha,List<EvidenceUnit> units){this(id,model,dimension,sha,units,null);}
         public Documents { units=List.copyOf(units); }
     }
     record Correction(Documents documents,List<DocumentLocation> locations,List<String> permissions,float[] embedding) {

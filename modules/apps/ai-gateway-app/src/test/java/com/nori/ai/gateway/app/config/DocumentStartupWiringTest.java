@@ -65,6 +65,9 @@ class DocumentStartupWiringTest {
             try {
             var saved=new AtomicReference<DocumentCorpus.Bundle>();var active=new AtomicReference<DocumentCorpus.Bundle>();
             var repository=mock(DocumentIndexRepository.class);
+            when(repository.beginSynchronization(any(),any(),any())).thenReturn(new DocumentIndexStore.SynchronizationLease(){});
+            doAnswer(call->{repository.saveBuilding(call.getArgument(0),call.getArgument(1));return null;}).when(repository).saveBuilding(any(),any(),any());
+            doAnswer(call->{repository.activate(call.getArgument(0),call.getArgument(1),call.getArgument(2));return null;}).when(repository).finish(any(),any(),any(),any(),any(),anyBoolean());
             when(repository.activeAnswers(any())).thenReturn(mode.equals("verified-answer")?List.of(new DocumentCorpus.Answer(UUID.randomUUID(),"검증 질문",List.of(new DocumentLocation("bucket","rag/a.md",revision,"절",5,5)),Set.of("OLD"),new float[]{9})):List.of());
             doAnswer(call->{order.add("save");saved.set(call.getArgument(1));return null;}).when(repository).saveBuilding(any(),any());
             when(repository.load(any(),any())).thenAnswer(call->saved.get());
