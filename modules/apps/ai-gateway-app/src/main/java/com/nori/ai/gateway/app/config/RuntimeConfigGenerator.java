@@ -61,7 +61,10 @@ public final class RuntimeConfigGenerator {
 
     public static Generated generate(RuntimeConfigDocument input) throws IOException {
         Allocation allocation = allocate(input);
-        byte[] evidence = Files.readAllBytes(input.tcDeployment().evidenceFile());
+        final byte[] evidence;
+        if(input.tcDeployment().evidenceFile()==null)evidence=java.util.Base64.getDecoder().decode(input.tcDeployment().evidenceContentBase64());
+        else try(var stream=Files.newInputStream(input.tcDeployment().evidenceFile())){evidence=stream.readNBytes(1048577);}
+        if(evidence.length>1048576)throw invalid("peak 근거 본문 상한 초과");
         if (!hash(evidence).equals(input.tcDeployment().evidenceSha256())) throw invalid("peak 근거 자료 해시 불일치");
         var peakEvidence = object(SchemaContracts.JSON.readValue(evidence, Map.class));
         fields(peakEvidence, "schemaVersion", "peakConcurrentPods", "namespace", "deployment", "scopeSha256", "assurance");
@@ -73,8 +76,11 @@ public final class RuntimeConfigGenerator {
         digest(peakEvidence.get("scopeSha256"));
         var normalized = new LinkedHashMap<>(input.gateway());
         if(input.derivationVersion()==2)normalized.put("derivationContractVersion",2);
+        if(input.tcRuntimeContractVersion()==1)normalized.put("tcRuntimeContractVersion",1);
         var normalizedDeployment = new LinkedHashMap<>(child(normalized, "tcDeployment"));
-        normalizedDeployment.put("peakBoundEvidence", Map.of("file", input.tcDeployment().evidenceFile().toString(), "sha256", input.tcDeployment().evidenceSha256()));
+        normalizedDeployment.put("peakBoundEvidence", input.tcRuntimeContractVersion()==1
+                ?Map.of("contentBase64",java.util.Base64.getEncoder().encodeToString(evidence),"sha256",input.tcDeployment().evidenceSha256())
+                :Map.of("file",input.tcDeployment().evidenceFile().toString(),"sha256",input.tcDeployment().evidenceSha256()));
         normalized.put("tcDeployment", normalizedDeployment);
         normalized.put("capacity", Map.of("maxRunningJobs", input.capacity().running(), "maxQueuedJobs", input.capacity().queued(),
                 "queueWaitLimit", input.capacity().queueWait().toString(), "jobLifetimeLimit", input.capacity().lifetime().toString()));
@@ -96,8 +102,13 @@ public final class RuntimeConfigGenerator {
                 "peakEvidenceSha256", input.tcDeployment().evidenceSha256(), "activationRequiresFreshRuntimeVerification", true);
         normalized.put("runtime", metadata);
         var integration = new LinkedHashMap<>(relayPayload); integration.put("runtime", metadata);
-        var relay = Map.<String, Object>of("nori", Map.of("ai", Map.of("integration", integration)),
-                "spring", Map.of("datasource", Map.of("hikari", Map.of("maximum-pool-size", allocation.hikariMaximum(), "minimum-idle", allocation.hikariMinimumIdle()))));
+        var tcRuntime = Map.<String,Object>of("schemaVersion",1,"peakConcurrentPods",input.tcDeployment().peak(),
+                "connectionBudget",input.tcDatabase().budget(),"existingWorkloadReservePerPod",input.tcDatabase().reserve(),
+                "maxConnectionsPerTool",input.tcDatabase().connectionsPerTool(),"maxConcurrentToolsTotal",input.tcTool().concurrentTotal(),
+                "toolConcurrentPerPod",allocation.toolsPerPod(),"relayPayloadSha256",relaySha,"peakEvidenceSha256",input.tcDeployment().evidenceSha256());
+        var relay = new LinkedHashMap<String,Object>(Map.of("nori", Map.of("ai", Map.of("integration", integration)),
+                "spring", Map.of("datasource", Map.of("hikari", Map.of("maximum-pool-size", allocation.hikariMaximum(), "minimum-idle", allocation.hikariMinimumIdle())))));
+        if(input.tcRuntimeContractVersion()==1)relay.put("tc",Map.of("ai",Map.of("runtime",tcRuntime)));
         var tcDeployment = input.tcDeployment();
         var tcValues = new LinkedHashMap<String, Object>();
         if (!tcDeployment.autoscaling()) tcValues.put("replicaCount", tcDeployment.replicas());

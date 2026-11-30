@@ -36,6 +36,17 @@ public final class RuntimeConfigRepository {
             .param("budget",r.budgetHash()).param("protocol",r.relayProtocol()).param("jobs",r.jobs()).param("admission",r.admission()).param("queueWait",r.queueWaitSeconds()).param("lifetime",r.lifetimeSeconds()).param("limits",com.nori.ai.gateway.core.registry.SchemaContracts.JSON.writeValueAsString(r.resourceLimits())).update();
     }
     public Snapshot snapshot(){return read(false);}
+    public Map<String,Object> operationDetails(String id){return jdbc.sql("SELECT operation_id,request_id,source_sha256,base_revision,limit_revision,target_revision,stage,version,ack_sha256,drain_sha256,limit_ack_sha256,target_ack_sha256,failure_reason FROM gw.runtime_operation WHERE operation_id=:id").param("id",id).query().singleRow();}
+    public Map<String,Object> artifactDetails(String revision){return jdbc.sql("SELECT revision,content_sha256,source_project,source_pipeline,source_job,source_commit,artifact_sha256,relay_sha256,helm_sha256,budget_sha256,schema_version,worker_protocol,relay_protocol,desired_jobs,desired_admission FROM gw.config_revision WHERE revision=:id").param("id",revision).query().singleRow();}
+    public Map<String,Object> guardDetails(String request){return jdbc.sql("SELECT request_id,version,active_revision,active_version,operation_version,relay_sha256,image_digest,execution_request,state,ack_sha256 FROM gw.tc_deployment_guard WHERE request_id=:id").param("id",request).query().singleRow();}
+    public Map<String,Object> drainSnapshot(){return jdbc.sql("""
+        SELECT (SELECT count(*) FROM gw.job WHERE status='QUEUED') AS queued,
+        (SELECT count(*) FROM gw.job WHERE status='RUNNING') AS running,
+        (SELECT coalesce(sum(held),0) FROM gw.capacity_pool WHERE pool_key='ADMISSION') AS admission_held,
+        (SELECT coalesce(sum(held),0) FROM gw.capacity_pool WHERE pool_key='JOB') AS job_held,
+        (SELECT count(*) FROM gw.inference_call WHERE held_count=1) AS inference_held,
+        (SELECT count(*) FROM gw.job_runtime r JOIN gw.job j ON j.id=r.job_id WHERE j.status IN ('QUEUED','RUNNING')) AS execution_references
+        """).query().singleRow();}
     public record ExecutionRevision(String document,String contentHash,String bundle,String bundleHash){}
     public String revisionDocument(String revision){return jdbc.sql("SELECT document::text FROM gw.config_revision WHERE revision=:id AND state IN ('PREPARED','ACTIVE')").param("id",revision).query(String.class).single();}
     public boolean executionReferenced(String revision){return jdbc.sql("""

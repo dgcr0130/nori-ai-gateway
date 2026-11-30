@@ -14,10 +14,10 @@ import org.yaml.snakeyaml.constructor.SafeConstructor;
 
 /** 단일 정본의 용량 입력을 읽습니다. 운영 환경의 실제 강제·수용성 판정은 활성화 준비와 구별합니다. */
 public record RuntimeConfigDocument(Map<String, Object> gateway, Capacity capacity, TcDeployment tcDeployment,
-        TcDatabase tcDatabase, TcTool tcTool, Relay relay, GatewayDatabase gatewayDatabase, int gatewayReplicas, int derivationVersion) {
+        TcDatabase tcDatabase, TcTool tcTool, Relay relay, GatewayDatabase gatewayDatabase, int gatewayReplicas, int derivationVersion, int tcRuntimeContractVersion) {
     public record Capacity(int running, int queued, Duration queueWait, Duration lifetime) {}
     public record TcDeployment(int replicas, boolean autoscaling, int minimum, int maximum, int cpuTarget,
-            int maxSurge, int maxUnavailable, int peak, Path evidenceFile, String evidenceSha256) {}
+            int maxSurge, int maxUnavailable, int peak, Path evidenceFile, String evidenceSha256, String evidenceContentBase64) {}
     public record TcDatabase(long budget, int reserve, int connectionsPerTool, int minimumIdle) {}
     public record TcTool(int concurrentTotal, int queuedTotal, Duration queueWait) {}
     public record Relay(int reconnectMargin, int bufferBytes, long memoryBudget, long containerMemory,
@@ -65,9 +65,11 @@ public record RuntimeConfigDocument(Map<String, Object> gateway, Capacity capaci
             digest(metadata.get("relayPayloadSha256")); digest(metadata.get("peakEvidenceSha256"));
         }
         fields(gateway, "systems", "documents", "classification", "search", "llm", "inference", "capacity",
-                "deployment", "tcDeployment", "tcDatabase", "tcTool", "relay", "gatewayDatabase", "derivationContractVersion");
+                "deployment", "tcDeployment", "tcDatabase", "tcTool", "relay", "gatewayDatabase", "derivationContractVersion", "tcRuntimeContractVersion");
         int derivation=gateway.containsKey("derivationContractVersion")?integer(gateway.get("derivationContractVersion"),2):stored?1:2;
         if(derivation>2)throw invalid("파생 계약 버전 불일치");
+        int tcRuntimeVersion=gateway.containsKey("tcRuntimeContractVersion")?integer(gateway.get("tcRuntimeContractVersion"),1):stored?0:1;
+        if(tcRuntimeVersion>1)throw invalid("TC 적용 계약 버전 불일치");
         validateExistingSettings(gateway);
         var cap = child(gateway, "capacity");
         fields(cap, "maxRunningJobs", "maxQueuedJobs", "queuedDepth", "generationConcurrency", "queueWaitLimit", "jobLifetimeLimit");
@@ -110,8 +112,15 @@ public record RuntimeConfigDocument(Map<String, Object> gateway, Capacity capaci
         if (surge == 0 && unavailable == 0) throw invalid("교체가 진행될 수 없는 rollout");
         int peak = integer(tc.get("peakConcurrentPods"), 1);
         if (peak < Math.addExact(enabled ? maximum : replicas, surge)) throw invalid("선언한 peak가 배치 범위보다 작습니다");
-        var evidence = child(tc, "peakBoundEvidence"); fields(evidence, "file", "sha256");
-        Path evidencePath = source.toAbsolutePath().getParent().resolve(text(evidence.get("file"))).normalize();
+        var evidence = child(tc, "peakBoundEvidence"); fields(evidence, "file", "sha256", "contentBase64");
+        Path evidencePath=null; String evidenceContent=null;
+        if(evidence.containsKey("contentBase64")) {
+            if(!stored||tcRuntimeVersion!=1||evidence.containsKey("file"))throw invalid("peak 근거 본문은 생성 후보에만 허용합니다");
+            evidenceContent=text(evidence.get("contentBase64"));
+            if(evidenceContent.length()>1398104)throw invalid("peak 근거 본문 상한 초과");
+            try {byte[] content=java.util.Base64.getDecoder().decode(evidenceContent);if(content.length>1048576||!java.util.Base64.getEncoder().encodeToString(content).equals(evidenceContent))throw invalid("peak 근거 본문 형식 오류");}
+            catch(IllegalArgumentException malformed){throw invalid("peak 근거 본문 형식 오류");}
+        } else evidencePath=source.toAbsolutePath().getParent().resolve(text(evidence.get("file"))).normalize();
         String evidenceSha = digest(evidence.get("sha256"));
         var database = child(gateway, "tcDatabase");
         fields(database, "connectionBudget", "existingWorkloadReservePerPod", "maxConnectionsPerTool", "minimumIdle");
@@ -134,8 +143,8 @@ public record RuntimeConfigDocument(Map<String, Object> gateway, Capacity capaci
                 integer(gwDatabase.get("minimumIdle"), 0));
         if (gatewayDatabase.peakInstances() < gatewayReplicas) throw invalid("Gateway peak가 replica보다 작습니다");
         return new RuntimeConfigDocument(gateway, new Capacity(running, waiting, queueWait, lifetime),
-                new TcDeployment(replicas, enabled, minimum, maximum, cpu, surge, unavailable, peak, evidencePath, evidenceSha),
-                tcDatabase, tcTool, relayBudget, gatewayDatabase, gatewayReplicas,derivation);
+                new TcDeployment(replicas, enabled, minimum, maximum, cpu, surge, unavailable, peak, evidencePath, evidenceSha,evidenceContent),
+                tcDatabase, tcTool, relayBudget, gatewayDatabase, gatewayReplicas,derivation,tcRuntimeVersion);
     }
 
     static Map<String, Object> child(Map<String, Object> source, String key) { return object(source.get(key)); }

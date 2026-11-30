@@ -10,6 +10,39 @@ import org.junit.jupiter.api.io.TempDir;
 
 class RuntimeConfigGeneratorTest {
     @TempDir Path directory;
+    @org.junit.jupiter.api.BeforeEach void recordOwnedTemporaryDirectory(){System.out.println("P08_TEMP_DIRECTORY="+directory.toAbsolutePath());}
+
+    @Test void generatedProofTravelsWithTheCandidateAndDoesNotUseTheRenderHostPath() throws Exception {
+        String text=source(5,20);var generated=RuntimeConfigGenerator.generate(read(text));
+        Path elsewhere=Files.createDirectory(directory.resolve("other-host"));
+        Files.writeString(elsewhere.resolve("proof.json"),peakEvidence());
+        Path source=elsewhere.resolve("source.yaml");Files.writeString(source,text.replace("file: peak.json","file: proof.json"));
+        assertThat(RuntimeConfigGenerator.generate(RuntimeConfigDocument.read(source))).isEqualTo(generated);
+        Path output=elsewhere.resolve("artifact");RuntimeConfigGenerator.write(generated,output);
+        Files.delete(directory.resolve("peak.json"));Files.delete(elsewhere.resolve("proof.json"));
+        assertThat(RuntimeConfigGenerator.generate(RuntimeConfigDocument.readCandidate(output.resolve("gateway.yaml")))).isEqualTo(generated);
+        String candidate=Files.readString(output.resolve("gateway.yaml"));
+        assertThat(candidate).doesNotContain(directory.resolve("peak.json").toString()).contains("contentBase64:","tcRuntimeContractVersion: 1");
+        assertThat(generated.relay().toString()).contains("connectionBudget=160","peakConcurrentPods=8");
+        Files.writeString(output.resolve("gateway.yaml"),candidate.replace(java.util.Base64.getEncoder().encodeToString(peakEvidence().getBytes(java.nio.charset.StandardCharsets.UTF_8)),"e30="));
+        assertThatThrownBy(()->RuntimeConfigDocument.readCandidate(output.resolve("gateway.yaml"))).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test void proofSizeAndEncodingAreRejectedBeforeADeployableCandidateCanBeProduced() throws Exception {
+        String text=source(5,20);
+        byte[] oversized=new byte[1048577];java.util.Arrays.fill(oversized,(byte)' ');
+        Files.write(directory.resolve("peak.json"),oversized);
+        var huge=read(text.replace(sha(peakEvidence()),RuntimeConfigGenerator.hash(oversized)));
+        assertThatThrownBy(()->RuntimeConfigGenerator.generate(huge)).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("상한");
+        byte[] invalidUtf8={(byte)0xff};Files.write(directory.resolve("peak.json"),invalidUtf8);
+        var malformed=read(text.replace(sha(peakEvidence()),RuntimeConfigGenerator.hash(invalidUtf8)));
+        assertThatThrownBy(()->RuntimeConfigGenerator.generate(malformed)).isInstanceOf(RuntimeException.class);
+        var good=RuntimeConfigGenerator.generate(read(source(5,20)));
+        var gateway=new java.util.LinkedHashMap<>(RuntimeConfigDocument.child(RuntimeConfigDocument.child(good.gateway(),"ai"),"gateway"));gateway.remove("runtime");
+        var deployment=new java.util.LinkedHashMap<>(RuntimeConfigDocument.child(gateway,"tcDeployment"));
+        deployment.put("peakBoundEvidence",Map.of("contentBase64","!!!!","sha256",sha(peakEvidence())));gateway.put("tcDeployment",deployment);
+        assertThatThrownBy(()->RuntimeConfigDocument.fromGateway(gateway)).isInstanceOf(IllegalArgumentException.class);
+    }
 
     @Test void fiveTenAndHundredUseTheSameConservativePeakAllocationAndKeepActivationUnverified() throws Exception {
         for (int running : new int[]{5, 10, 100}) {
@@ -163,7 +196,8 @@ class RuntimeConfigGeneratorTest {
 
     @Test void derivationVersionSeparatesNewCandidatesAndReproducesStoredLegacyAndLimits()throws Exception{
         var input=read(source(100,20));var current=RuntimeConfigGenerator.generate(input);
-        var oldInput=new java.util.LinkedHashMap<>(RuntimeConfigDocument.child(RuntimeConfigDocument.child(current.gateway(),"ai"),"gateway"));oldInput.remove("runtime");oldInput.remove("derivationContractVersion");
+        var oldInput=new java.util.LinkedHashMap<>(RuntimeConfigDocument.child(RuntimeConfigDocument.child(current.gateway(),"ai"),"gateway"));oldInput.remove("runtime");oldInput.remove("derivationContractVersion");oldInput.remove("tcRuntimeContractVersion");
+        var oldDeployment=new java.util.LinkedHashMap<>(RuntimeConfigDocument.child(oldInput,"tcDeployment"));oldDeployment.put("peakBoundEvidence",Map.of("file",input.tcDeployment().evidenceFile().toString(),"sha256",input.tcDeployment().evidenceSha256()));oldInput.put("tcDeployment",oldDeployment);
         var legacy=RuntimeConfigGenerator.generate(RuntimeConfigDocument.fromGateway(oldInput));
         assertThat(current.revision()).isNotEqualTo(legacy.revision());assertThat(current.relayPayloadSha256()).isNotEqualTo(legacy.relayPayloadSha256());
         assertThat(current.gateway().toString()).contains("derivationContractVersion=2");assertThat(legacy.gateway().toString()).doesNotContain("derivationContractVersion","control=");

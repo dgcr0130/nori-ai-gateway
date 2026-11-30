@@ -22,6 +22,18 @@ tasks.register<JavaExec>("renderRuntimeConfig") {
     doFirst { args(rootProject.file(source.get()).absolutePath, rootProject.file(output.get()).absolutePath) }
 }
 
+tasks.register<JavaExec>("runtimeConfigStatus") {
+    group = "application"
+    description = "worker나 DDL 없이 현재 설정/배포 guard의 read-only snapshot을 조회합니다."
+    dependsOn("classes")
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass = "com.nori.ai.gateway.app.config.RuntimeConfigStatusCommand"
+    val keys = listOf("activationRequestId", "runtimeConfigStatusMode", "runtimeConfigStatusRequestId",
+        "runtimeConfigExpectedStage", "runtimeConfigExpectedImageDigest", "runtimeConfigDeploymentRequestId",
+        "runtimeConfigExpectedGuardVersion", "runtimeConfigStatusOutput")
+    doFirst { setArgs(keys.mapNotNull { key -> providers.gradleProperty(key).orNull?.let { "--$key=$it" } }) }
+}
+
 dependencies {
     implementation(project(":adapter:ai-gateway-object-storage-adapter"))
     implementation(project(":ai-gateway-core"))
