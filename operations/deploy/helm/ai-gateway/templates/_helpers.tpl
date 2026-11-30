@@ -40,6 +40,8 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 {{- range $id := $backends -}}{{- if not (hasKey $.Values.systems $id) }}{{ fail "backend 시스템의 selector가 없습니다" }}{{ end -}}{{- end -}}
 {{- range $id, $urls := (default dict .Values.netpol.retainedSystemBackends) -}}{{- if not (hasKey $.Values.systems $id) }}{{ fail "old backend 시스템의 selector가 없습니다" }}{{ end -}}{{- range $urls -}}{{- $_ := include "aigw.endpoint" (dict "url" . "explicit" false "ipv4" false) -}}{{- end -}}{{- end -}}
+{{- /* 현재·보존 backend가 없는 selector는 미등록 시스템에 ingress를 열므로 거절합니다. */ -}}
+{{- range $id, $system := .Values.systems -}}{{- if not (or (has $id $backends) (hasKey (default dict $.Values.netpol.retainedSystemBackends) $id)) }}{{ fail "현재·보존 backend가 없는 시스템 selector입니다" }}{{ end -}}{{- end -}}
 {{- range $id, $system := .Values.systems -}}
   {{- $_ := required "backend namespace가 필요합니다" $system.backend.namespace -}}
   {{- $_ := required "backend podSelector가 필요합니다" $system.backend.podSelector -}}
