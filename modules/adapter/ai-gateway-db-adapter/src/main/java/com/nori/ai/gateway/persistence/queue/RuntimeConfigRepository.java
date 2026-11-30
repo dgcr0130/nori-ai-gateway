@@ -30,14 +30,63 @@ public final class RuntimeConfigRepository {
         jdbc.sql("""
             INSERT INTO gw.config_revision(revision,content_sha256,document,state,source_project,source_pipeline,source_job,source_commit,
             artifact_sha256,relay_sha256,helm_sha256,budget_sha256,schema_version,worker_protocol,relay_protocol,desired_jobs,desired_admission,queue_wait_seconds,job_lifetime_seconds,resource_limits)
-            VALUES(:id,:hash,CAST(:document AS jsonb),'PREPARED',:project,:pipeline,:job,:commit,:artifact,:relay,:helm,:budget,9,2,:protocol,:jobs,:admission,:queueWait,:lifetime,CAST(:limits AS jsonb))
+            VALUES(:id,:hash,CAST(:document AS jsonb),'PREPARED',:project,:pipeline,:job,:commit,:artifact,:relay,:helm,:budget,9,2,:protocol,:jobs,:admission,:queueWait,:lifetime,CAST(:limits AS jsonb)) ON CONFLICT(revision) DO NOTHING
             """).param("id",r.id()).param("hash",r.contentHash()).param("document",r.document()).param("project",r.project()).param("pipeline",r.pipeline())
             .param("job",r.job()).param("commit",r.commit()).param("artifact",r.artifactHash()).param("relay",r.relayHash()).param("helm",r.helmHash())
             .param("budget",r.budgetHash()).param("protocol",r.relayProtocol()).param("jobs",r.jobs()).param("admission",r.admission()).param("queueWait",r.queueWaitSeconds()).param("lifetime",r.lifetimeSeconds()).param("limits",com.nori.ai.gateway.core.registry.SchemaContracts.JSON.writeValueAsString(r.resourceLimits())).update();
+        if(!jdbc.sql("SELECT content_sha256=:hash AND document=CAST(:document AS jsonb) AND desired_jobs=:jobs AND desired_admission=:admission AND queue_wait_seconds=:wait AND job_lifetime_seconds=:ttl AND resource_limits=CAST(:limits AS jsonb) AND relay_sha256=:relay AS same FROM gw.config_revision WHERE revision=:id")
+                .param("id",r.id()).param("hash",r.contentHash()).param("document",r.document()).param("jobs",r.jobs()).param("admission",r.admission()).param("wait",r.queueWaitSeconds()).param("ttl",r.lifetimeSeconds()).param("limits",com.nori.ai.gateway.core.registry.SchemaContracts.JSON.writeValueAsString(r.resourceLimits())).param("relay",r.relayHash()).query(Boolean.class).single())throw new IllegalStateException("같은 revision의 불변 입력이 다릅니다");
     }
     public Snapshot snapshot(){return read(false);}
-    public Map<String,Object> operationDetails(String id){return jdbc.sql("SELECT operation_id,request_id,source_sha256,base_revision,limit_revision,target_revision,stage,version,ack_sha256,drain_sha256,limit_ack_sha256,target_ack_sha256,failure_reason FROM gw.runtime_operation WHERE operation_id=:id").param("id",id).query().singleRow();}
+    public boolean containsRevision(String revision){return jdbc.sql("SELECT EXISTS(SELECT 1 FROM gw.config_revision WHERE revision=:id)").param("id",revision).query(Boolean.class).single();}
+    /** 로컬 HTTP 정원의 현재 설정만 읽습니다. 원격 TC 실행 점유를 추정하지 않습니다. */
+    public Optional<Map<String,Object>> outboundSettings(String system){return jdbc.sql("SELECT (document->'systemQuery'->:system)::text FROM gw.config_revision WHERE revision=(SELECT revision FROM gw.runtime_active WHERE id=1)").param("system",system).query(String.class).optional().map(value->com.nori.ai.gateway.core.registry.SchemaContracts.JSON.readValue(value,new tools.jackson.core.type.TypeReference<Map<String,Object>>(){}));}
+    public void preparationFailed(String revision){jdbc.sql("UPDATE gw.config_revision SET preparation_reason='CONFIG_PREPARATION_FAILED' WHERE revision=:id").param("id",revision).update();}
+    /** 명시 apply만 새 의도를 게시합니다. replica 재기동/관측은 이 메서드를 호출하지 않습니다. */
+    public boolean requestGateway(String request,long expectedVersion,String target){
+        if(request==null||!request.matches("[A-Za-z0-9_.:-]{1,128}"))throw new IllegalArgumentException("설정 요청 식별자가 잘못되었습니다");
+        return Boolean.TRUE.equals(tx.execute(status->{
+            var a=read(true);
+            var replay=jdbc.sql("SELECT target_revision FROM gw.runtime_operation WHERE request_id=:request").param("request",request).query(String.class).optional();
+            if(replay.isPresent())return replay.get().equals(target);
+            if(a.version()!=expectedVersion)return false;
+            if(!jdbc.sql("SELECT EXISTS(SELECT 1 FROM gw.config_revision WHERE revision=:id AND document->>'derivationContractVersion'='3' AND state IN ('PREPARED','ACTIVE'))").param("id",target).query(Boolean.class).single())throw new IllegalStateException("Gateway 후보가 유효하지 않습니다");
+            if(a.operation()!=null&&"PREPARE_REQUESTED".equals(a.stage()))jdbc.sql("UPDATE gw.runtime_operation SET stage='FAILED',version=version+1,failure_reason='SUPERSEDED' WHERE operation_id=:id").param("id",a.operation()).update();
+            else if(a.stage()!=null&&!Set.of("COMPLETED","FAILED").contains(a.stage()))return false;
+            String operation=UUID.randomUUID().toString();
+            jdbc.sql("INSERT INTO gw.runtime_operation(operation_id,request_id,source_sha256,base_revision,target_revision,stage) SELECT :operation,:request,content_sha256,:base,revision,'PREPARE_REQUESTED' FROM gw.config_revision WHERE revision=:target").param("operation",operation).param("request",request).param("base",a.revision()).param("target",target).update();
+            jdbc.sql("UPDATE gw.runtime_active SET operation_id=:operation,version=version+1 WHERE id=1").param("operation",operation).update();return true;
+        }));
+    }
+    /** TC ACK/배포와 독립인 Gateway 전환입니다. 색인 활성도 같은 CAS TX 안에서만 실행합니다. */
+    public boolean activateGateway(String request,long expectedVersion,String target,Runnable indexes){
+        if(request==null||!request.matches("[A-Za-z0-9_.:-]{1,128}"))throw new IllegalArgumentException("설정 요청 식별자가 잘못되었습니다");
+        return Boolean.TRUE.equals(tx.execute(status->{
+            var a=read(true);
+            if(a.operation()==null)return false;
+            var operation=operationDetails(a.operation());
+            if(!request.equals(operation.get("request_id"))||!target.equals(operation.get("target_revision")))return false;
+            if("COMPLETED".equals(a.stage()))return target.equals(a.revision());
+            if(a.version()!=expectedVersion||!"PREPARE_REQUESTED".equals(a.stage()))return false;
+            var r=jdbc.sql("SELECT content_sha256,document->>'derivationContractVersion' AS contract FROM gw.config_revision WHERE revision=:id AND state IN ('PREPARED','ACTIVE') AND EXISTS(SELECT 1 FROM gw.runtime_execution_bundle WHERE config_revision=:id)").param("id",target).query().listOfRows();
+            if(r.size()!=1||!"3".equals(r.getFirst().get("contract")))throw new IllegalStateException("Gateway 준비 묶음이 유효하지 않습니다");
+            if(jdbc.sql("SELECT EXISTS(SELECT 1 FROM gw.legacy_runtime_jobs)").query(Boolean.class).single())return false;
+            setActive(target,true,true);indexes.run();
+            jdbc.sql("UPDATE gw.config_revision SET preparation_reason=NULL WHERE revision=:id").param("id",target).update();
+            jdbc.sql("UPDATE gw.runtime_operation SET stage='COMPLETED',version=version+1,failure_reason=NULL WHERE operation_id=:operation").param("operation",a.operation()).update();return true;
+        }));
+    }
+    public Map<String,Object> operationDetails(String id){return jdbc.sql("SELECT operation_id,request_id,source_sha256,base_revision,limit_revision,target_revision,stage,version,ack_sha256,drain_sha256,limit_ack_sha256,target_ack_sha256,failure_reason,(SELECT preparation_reason FROM gw.config_revision WHERE revision=target_revision) AS preparation_reason FROM gw.runtime_operation WHERE operation_id=:id").param("id",id).query().singleRow();}
     public Map<String,Object> artifactDetails(String revision){return jdbc.sql("SELECT revision,content_sha256,source_project,source_pipeline,source_job,source_commit,artifact_sha256,relay_sha256,helm_sha256,budget_sha256,schema_version,worker_protocol,relay_protocol,desired_jobs,desired_admission FROM gw.config_revision WHERE revision=:id").param("id",revision).query().singleRow();}
+    private List<String> referencedRuntimeDocuments(){return jdbc.sql("SELECT document::text FROM gw.config_revision c WHERE EXISTS(SELECT 1 FROM gw.runtime_active a WHERE a.revision=c.revision) OR EXISTS(SELECT 1 FROM gw.runtime_active a JOIN gw.runtime_operation o ON o.operation_id=a.operation_id WHERE o.stage='PREPARE_REQUESTED' AND o.target_revision=c.revision) OR EXISTS(SELECT 1 FROM gw.job_runtime r JOIN gw.job j ON j.id=r.job_id WHERE r.config_revision=c.revision AND j.status IN ('QUEUED','RUNNING')) OR EXISTS(SELECT 1 FROM gw.inference_call i WHERE i.config_revision=c.revision AND i.held_count=1)").query(String.class).list();}
+    public Map<String,List<String>> referencedSystemBackends(){
+        var result=new TreeMap<String,TreeSet<String>>();for(String value:referencedRuntimeDocuments()){var systems=com.nori.ai.gateway.core.registry.SchemaContracts.JSON.readTree(value).path("systems");systems.properties().forEach(entry->{if(entry.getValue().path("backendUrl").isString())result.computeIfAbsent(entry.getKey(),key->new TreeSet<>()).add(entry.getValue().path("backendUrl").asString());});}var copied=new TreeMap<String,List<String>>();result.forEach((key,value)->copied.put(key,List.copyOf(value)));return Collections.unmodifiableMap(copied);
+    }
+    public List<String> referencedRuntimeUrls(){
+        var documents=referencedRuntimeDocuments();
+
+        var urls=new TreeSet<String>();for(String value:documents){var document=com.nori.ai.gateway.core.registry.SchemaContracts.JSON.readTree(value);if(document.path("documents").path("s3Endpoint").isString())urls.add(document.path("documents").path("s3Endpoint").asString());if(document.path("llm").path("baseUrl").isString())urls.add(document.path("llm").path("baseUrl").asString());for(String role:List.of("generation","embedding"))for(var endpoint:document.path("inference").path(role).path("endpoints"))if(endpoint.path("baseUrl").isString())urls.add(endpoint.path("baseUrl").asString());}return List.copyOf(urls);
+    }
     public Map<String,Object> guardDetails(String request){return jdbc.sql("SELECT request_id,version,active_revision,active_version,operation_version,relay_sha256,image_digest,execution_request,state,ack_sha256 FROM gw.tc_deployment_guard WHERE request_id=:id").param("id",request).query().singleRow();}
     public Map<String,Object> drainSnapshot(){return jdbc.sql("""
         SELECT (SELECT count(*) FROM gw.job WHERE status='QUEUED') AS queued,

@@ -1,4 +1,5 @@
 {{- include "aigw.guard" . -}}
+{{- $gateway := (.Values.appConfig | fromYaml).ai.gateway -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -7,7 +8,7 @@ metadata:
   labels:
     {{- include "aigw.labels" . | nindent 4 }}
 spec:
-  replicas: {{ .Values.app.replicaCount }}
+  replicas: {{ dig "deployment" "replicas" .Values.app.replicaCount $gateway }}
   strategy:
     type: Recreate
   selector:
@@ -70,25 +71,20 @@ spec:
                   name: {{ $.Values.configSecret.name }}
                   key: {{ $key }}
             {{- end }}
-            # 실제 필수 소비자인 CapacityProfile과 추론 빈 조건에 고정 운영값을 줍니다.
-            - name: AI_GATEWAY_INFERENCE_MODE
-              value: enabled
-            - name: AI_GATEWAY_CAPACITY_MAX_RUNNING_JOBS
-              value: "1"
-            - name: AI_GATEWAY_CAPACITY_GENERATION_CONCURRENCY
-              value: "1"
-            - name: AI_GATEWAY_CAPACITY_QUEUED_DEPTH
-              value: "4"
-            - name: AI_GATEWAY_CAPACITY_QUEUE_WAIT_LIMIT
-              value: 60s
-            - name: AI_GATEWAY_CAPACITY_JOB_LIFETIME_LIMIT
-              value: 180s
             - name: DJL_CACHE_DIR
               value: /tmp/djl
           volumeMounts:
             - {name: tmp, mountPath: /tmp}
             - {name: config, mountPath: /app/config, readOnly: true}
+            {{- range .Values.modelAssets.mounts }}
+            - name: {{ .name | quote }}
+              mountPath: {{ .mountPath | quote }}
+              readOnly: true
+            {{- end }}
       volumes:
+        {{- with .Values.modelAssets.volumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
         - name: tmp
           emptyDir: {medium: Memory, sizeLimit: 64Mi}
         - name: config

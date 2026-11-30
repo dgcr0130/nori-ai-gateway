@@ -65,12 +65,13 @@ public final class RuntimeWorkflowFactory implements RuntimeConfigRegistry.Facto
         if(!Integer.valueOf(1).equals(resources.get("version"))||!(resources.get("resolvedGateway") instanceof Map<?,?>))throw new IllegalStateException("지원하지 않는 실행 묶음입니다");
         var gateway=SchemaContracts.JSON.convertValue(resources.get("resolvedGateway"),new tools.jackson.core.type.TypeReference<Map<String,Object>>(){});
         var env=environment(gateway);var systems=GatewaySystemsProperties.load(env);
+        if("disabled".equals(env.getProperty("ai.gateway.inference.mode"))&&!java.util.Arrays.asList(application.getEnvironment().getActiveProfiles()).contains("verify"))throw new IllegalStateException("운영 설정의 추론 비활성 전환은 지원하지 않습니다");
         var core=new CoreBeansConfiguration();var clock=bean(Clock.class);var expiry=bean(ExpiryCheckpoint.class);var sanitizer=bean(ContentSanitizer.class);var audit=bean(AuditRecorder.class);
         var registry=core.capabilityRegistry(systems,bean(ContractVersionPolicy.class));
         var validator=core.planValidator(registry,bean(PlanInjectionSeam.class),clock);var permissions=core.sourcePermissionMap(registry);
         var records=new WorkflowExecutionRecords(bean(ToolExecutionRepository.class),sanitizer,expiry,registry,audit);
         var cache=core.toolResultCache(new WorkflowCacheStore(bean(CacheRepository.class),sanitizer,registry),validator,bean(com.nori.ai.gateway.core.result.ResultAccessEvaluator.class),bean(com.nori.ai.gateway.core.result.KnowledgeDocumentStateReader.class),expiry,clock);
-        var query=(com.nori.ai.gateway.integration.system.HttpSystemQueryAdapter)application.getAutowireCapableBeanFactory().initializeBean(new com.nori.ai.gateway.integration.system.HttpSystemQueryAdapter(new SystemQueryConfiguration().systemQuerySettings(systems),clock,sanitizer,bean(com.nori.ai.gateway.core.port.ToolCallGate.class)),"runtimeBusiness-"+revision);
+        var query=(com.nori.ai.gateway.integration.system.HttpSystemQueryAdapter)application.getAutowireCapableBeanFactory().initializeBean(new com.nori.ai.gateway.integration.system.HttpSystemQueryAdapter(new SystemQueryConfiguration().systemQuerySettings(systems,env,Integer.valueOf(3).equals(original.get("derivationContractVersion"))?1:2),clock,sanitizer,bean(com.nori.ai.gateway.core.port.ToolCallGate.class),bean(com.nori.ai.gateway.integration.system.HttpOutboundLimiter.class)),"runtimeBusiness-"+revision);
         var sourceFactory=new SourceConnectorConfiguration.FactoryConfiguration();var observations=optional(com.nori.ai.gateway.integration.source.SourceObservability.class).orElseGet(()->sourceFactory.sourceObservability(bean(io.micrometer.core.instrument.MeterRegistry.class),bean(io.opentelemetry.api.OpenTelemetry.class),application.getBeanProvider(com.nori.ai.gateway.app.hooks.SourceRequestProbe.class)));
         var sources=RuntimeSourceSnapshot.bind(resources.get("sources"),systems,new com.nori.ai.gateway.integration.source.SourceReadAccess(core.sourceAuthorizationStep(permissions,optional(com.nori.ai.gateway.app.hooks.SeamRegistry.class)),clock),observations,bean(SourceRetentionReader.class),clock);
         var tools=new ArrayList<com.nori.ai.gateway.core.dispatch.ToolExecutor>();tools.add(new BusinessToolExecutor(query,clock));
@@ -100,6 +101,7 @@ public final class RuntimeWorkflowFactory implements RuntimeConfigRegistry.Facto
             var adapter=new WorkflowExecutionAdapter(registry,core.workflowPlanBuilder(registry,systems),executor,new WorkflowResourceResolverFactory(permissions,registry,expiry),bean(com.nori.ai.gateway.core.time.TimeWindowResolver.class),bean(MessageRepository.class),expiry,sanitizer,bean(TerminalOutcomeAssembler.class),bean(ConversationSummaryBuilder.class),bean(com.nori.ai.gateway.core.evidence.EvidenceAssembler.class),audit,composer,bean(LogSummarizer.class),optional(com.nori.ai.gateway.app.hooks.PausePointRegistry.class),grounding);
             var workflow=(com.nori.ai.gateway.core.job.WorkflowExecutor)application.getAutowireCapableBeanFactory().initializeBean(adapter,"runtimeWorkflow-"+revision);
             var finalRuntime=runtime;var finalClassifier=classifier;
+            var probe=runtime==null?null:new com.nori.ai.gateway.integration.inference.OpenAiReadinessProbe(new com.nori.ai.gateway.integration.inference.InferenceEndpointConfig(env),runtime.client,runtime.tokenizer);
             var mode=com.nori.ai.gateway.core.job.InferenceMode.valueOf(env.getRequiredProperty("ai.gateway.inference.mode").toUpperCase(java.util.Locale.ROOT));
             return new RuntimeConfigRegistry.Bundle(){public GatewaySystemsProperties systems(){return systems;}public Optional<ClassificationService> classifier(){return finalClassifier;}public com.nori.ai.gateway.core.job.InferenceMode mode(){return mode;}public com.nori.ai.gateway.core.job.WorkflowExecutor workflow(){return workflow;}public Optional<InferenceClient> inference(){return finalRuntime==null?Optional.empty():Optional.of(finalRuntime.client);}public org.springframework.core.env.Environment environment(){return env;}public Optional<EmbeddingProfile> embeddingProfile(){return embeddingProfile;}public Optional<EmbeddingSpace> embeddingSpace(){return embeddingSpace;}
                 public RuntimeConfigRegistry.Reference bindKnowledge(com.nori.ai.gateway.core.scope.VerifiedSystemScope scope){return bindKnowledge(scope,new com.nori.ai.gateway.core.job.CancellationToken());}
@@ -109,7 +111,8 @@ public final class RuntimeWorkflowFactory implements RuntimeConfigRegistry.Facto
                     var index=bean(com.nori.ai.gateway.persistence.knowledge.MemoryDocumentKeywordIndex.class);
                     return index.retain(scope,bundle.get().id(),()->store.load(scope,bundle.get().id()),cancellation)::close;
                 }
-                public void close(){if(finalRuntime!=null)finalRuntime.close();}};
+                public com.nori.ai.gateway.integration.inference.OpenAiReadinessProbe.Observation probe(){if(probe==null)throw new IllegalStateException("추론이 비활성인 묶음입니다");return probe.probe();}
+                public void close(){try{if(probe!=null)probe.close();}finally{if(finalRuntime!=null)finalRuntime.close();}}};
         }catch(RuntimeException failure){if(runtime!=null)runtime.close();throw failure;}
     }
 }

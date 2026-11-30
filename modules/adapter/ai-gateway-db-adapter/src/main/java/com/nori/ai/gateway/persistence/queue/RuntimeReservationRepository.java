@@ -14,7 +14,7 @@ public final class RuntimeReservationRepository implements RuntimeReservationPor
     public RuntimeReservationRepository(JdbcClient jdbc){this.jdbc=jdbc;}
     private void requireTx(){if(!TransactionSynchronizationManager.isActualTransactionActive())throw new IllegalStateException("예약 변경은 같은 Job 트랜잭션이어야 합니다");}
     private Map<String,Object> active(){return jdbc.sql("SELECT revision,admission_open,limit_epoch,normalization_pending,worker_protocol,guard_request_id FROM gw.runtime_active WHERE id=1 FOR UPDATE").query().singleRow();}
-    private Map<String,Object> policy(String revision){return jdbc.sql("SELECT queue_wait_seconds,job_lifetime_seconds FROM gw.config_revision WHERE revision=:id").param("id",revision).query().singleRow();}
+    private Map<String,Object> policy(String revision){return jdbc.sql("SELECT queue_wait_seconds,job_lifetime_seconds,(document->>'derivationContractVersion'='3' AND document#>>'{inference,mode}'='enabled') AS revision_readiness_required FROM gw.config_revision WHERE revision=:id").param("id",revision).query().singleRow();}
     private Map<String,Map<String,Object>> pools(){
         var result=new HashMap<String,Map<String,Object>>();
         for(var row:jdbc.sql("SELECT pool_key,desired,held FROM gw.capacity_pool WHERE pool_key IN ('ADMISSION','JOB') ORDER BY pool_key FOR UPDATE").query().listOfRows())result.put((String)row.get("pool_key"),row);
@@ -23,7 +23,7 @@ public final class RuntimeReservationRepository implements RuntimeReservationPor
     private long number(Map<String,Object> row,String key){return ((Number)row.get(key)).longValue();}
     @Override public Reservation reserve(VerifiedSystemScope scope,String jobId){
         requireTx();
-        var a=active();if(a.get("revision")==null||!Boolean.TRUE.equals(a.get("admission_open"))||number(a,"worker_protocol")!=RuntimeConfigRepository.WORKER_PROTOCOL)throw new Unavailable(false);
+        var a=active();if(a.get("revision")==null||!Boolean.TRUE.equals(a.get("admission_open"))||Boolean.TRUE.equals(a.get("normalization_pending"))||number(a,"worker_protocol")!=RuntimeConfigRepository.WORKER_PROTOCOL)throw new Unavailable(false);
         if(!RuntimeRegistration.current(jdbc,scope.boundSystem().name(),false))throw new Unavailable(false);
         var p=pools();if(number(p.get("ADMISSION"),"held")>=number(p.get("ADMISSION"),"desired"))throw new Unavailable(true);
         var rows=jdbc.sql("SELECT conversation_id,created_at FROM gw.job WHERE id=:id AND owner_system=:system AND actor_ref=:actor AND status='QUEUED'")
@@ -45,7 +45,7 @@ public final class RuntimeReservationRepository implements RuntimeReservationPor
         jdbc.sql("UPDATE gw.capacity_pool SET held=held+1,updated_at=clock_timestamp() WHERE pool_key='ADMISSION' OR (:run AND pool_key='JOB')").param("run",run).update();
         jdbc.sql("INSERT INTO gw.dispatch_actor(owner_system,actor_ref,last_dispatch_seq) SELECT :owner,:actor,coalesce(max(last_dispatch_seq),0) FROM gw.dispatch_actor ON CONFLICT(owner_system,actor_ref) DO NOTHING")
             .param("owner",scope.boundSystem().name()).param("actor",scope.actorRef().value()).update();
-        return new Reservation((String)a.get("revision"),kind,number(a,"limit_epoch"));
+        return new Reservation((String)a.get("revision"),kind,number(a,"limit_epoch"),Boolean.TRUE.equals(policy.get("revision_readiness_required")));
     }
     /** Job→대화→active→정렬 pool 순서. 실제 실행 중인 예약은 축소 정규화에서 제외합니다. */
     public int normalizeUnused(int batch){

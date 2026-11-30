@@ -30,8 +30,9 @@ public record RuntimeConfigDocument(Map<String, Object> gateway, Capacity capaci
 
     /** 생성물 지문은 입력 정합성만 나타내며 실제 환경의 활성화 권한을 부여하지 않습니다. */
     public static RuntimeConfigDocument readCandidate(Path source) throws IOException { return read(source, true); }
+    public static RuntimeConfigDocument readActivation(Path source) throws IOException {return read(source,null);}
 
-    private static RuntimeConfigDocument read(Path source, boolean candidate) throws IOException {
+    private static RuntimeConfigDocument read(Path source, Boolean candidate) throws IOException {
         var options = new LoaderOptions();
         options.setAllowDuplicateKeys(false);
         options.setMaxAliasesForCollections(0);
@@ -40,7 +41,8 @@ public record RuntimeConfigDocument(Map<String, Object> gateway, Capacity capaci
         try (var reader = Files.newBufferedReader(source, java.nio.charset.StandardCharsets.UTF_8)) {
             parsed = new Yaml(new SafeConstructor(options)).load(reader);
         } catch(org.yaml.snakeyaml.error.YAMLException malformed) { throw invalid("YAML 문법 또는 중복키 오류"); }
-        return decode(object(parsed),source,candidate,candidate);
+        var root=object(parsed);boolean generated=candidate==null?child(child(root,"ai"),"gateway").containsKey("runtime"):candidate;
+        return decode(root,source,generated,generated);
     }
     static RuntimeConfigDocument fromGateway(Map<String,Object> gateway) throws IOException { return decode(Map.of("ai",Map.of("gateway",gateway)),Path.of(".").toAbsolutePath(),false,true); }
     private static RuntimeConfigDocument decode(Map<String,Object> root,Path source,boolean candidate,boolean stored) throws IOException {
@@ -62,12 +64,13 @@ public record RuntimeConfigDocument(Map<String, Object> gateway, Capacity capaci
             }
             if (!actual.equals(digest(metadata.get("normalizedSha256"))) || !expectedRevision.equals(digest(metadata.get("configRevision")))
                     || !Boolean.TRUE.equals(metadata.get("activationRequiresFreshRuntimeVerification"))) throw invalid("생성 후보 지문·준비 상태 불일치");
-            digest(metadata.get("relayPayloadSha256")); digest(metadata.get("peakEvidenceSha256"));
+            if(metadata.containsKey("relayPayloadSha256"))digest(metadata.get("relayPayloadSha256"));
+            if(metadata.containsKey("peakEvidenceSha256"))digest(metadata.get("peakEvidenceSha256"));
         }
         fields(gateway, "systems", "documents", "classification", "search", "llm", "inference", "capacity",
-                "deployment", "tcDeployment", "tcDatabase", "tcTool", "relay", "gatewayDatabase", "derivationContractVersion", "tcRuntimeContractVersion");
-        int derivation=gateway.containsKey("derivationContractVersion")?integer(gateway.get("derivationContractVersion"),2):stored?1:2;
-        if(derivation>2)throw invalid("파생 계약 버전 불일치");
+                "deployment", "tcDeployment", "tcDatabase", "tcTool", "relay", "gatewayDatabase", "systemQuery", "derivationContractVersion", "tcRuntimeContractVersion");
+        int derivation=gateway.containsKey("derivationContractVersion")?integer(gateway.get("derivationContractVersion"),1):stored?1:3;
+        if(derivation>3||!stored&&derivation!=3)throw invalid("파생 계약 버전 불일치");
         int tcRuntimeVersion=gateway.containsKey("tcRuntimeContractVersion")?integer(gateway.get("tcRuntimeContractVersion"),1):stored?0:1;
         if(tcRuntimeVersion>1)throw invalid("TC 적용 계약 버전 불일치");
         validateExistingSettings(gateway);
@@ -96,6 +99,11 @@ public record RuntimeConfigDocument(Map<String, Object> gateway, Capacity capaci
         }
         var deployment = child(gateway, "deployment"); fields(deployment, "replicas");
         int gatewayReplicas = integer(deployment.get("replicas"), 1);
+        if(derivation==3){
+            for(String key:List.of("tcDeployment","tcDatabase","tcTool","relay","tcRuntimeContractVersion"))
+                if(gateway.containsKey(key))throw invalid("Gateway 설정에는 TC 배포·DB·중계 적용 조건을 넣을 수 없습니다");
+            return new RuntimeConfigDocument(gateway,new Capacity(running,waiting,queueWait,lifetime),null,null,null,null,null,gatewayReplicas,3,0);
+        }
         var tc = child(gateway, "tcDeployment");
         fields(tc, "replicas", "autoscaling", "rollout", "peakConcurrentPods", "peakBoundEvidence");
         var autoscaling = child(tc, "autoscaling");
@@ -197,6 +205,7 @@ public record RuntimeConfigDocument(Map<String, Object> gateway, Capacity capaci
         }
         if (gateway.containsKey("inference")) {
             var inference = child(gateway, "inference"); fields(inference, "mode", "resourceGroups", "generation", "embedding", "profiles");
+            if(!("disabled".equals(inference.get("mode"))&&inference.size()==1)){
             if (gateway.containsKey("llm")) throw invalid("구·신 추론 설정의 동시 사용은 명시 전환이 필요합니다");
             var groups = child(inference, "resourceGroups");
             var physical = new java.util.HashSet<String>();
@@ -225,6 +234,7 @@ public record RuntimeConfigDocument(Map<String, Object> gateway, Capacity capaci
                 }
             }
         }
+            }
         if (gateway.containsKey("documents")) fields(child(gateway, "documents"), "s3Endpoint", "accessKeyFile", "secretKeyFile", "maxFileBytes", "childMaxChars", "parentMaxChars", "headingMaxChars");
         if (gateway.containsKey("classification")) fields(child(gateway, "classification"), "historyPairs");
         if (gateway.containsKey("search")) fields(child(gateway, "search"), "semanticCandidates", "keywordCandidates", "identifierCandidates", "rrfK", "evidenceLimit", "verifiedCandidates", "verifiedMinCosine", "minSemanticCosine", "coreTermLimit", "retryCount", "cpuParallelism", "maxQueuedSearches");
@@ -235,7 +245,7 @@ public record RuntimeConfigDocument(Map<String, Object> gateway, Capacity capaci
             fields(system, "issuer", "serviceTokenSha256File", "actorJwksFile", "reviewPermission", "backendUrl", "gatewayTokenFile",
                     "intents", "tools", "documents", "apps", "traces", "repositories", "glossary");
             for (var section : Map.of(
-                    "intents", List.of("id", "description", "toolIds", "subjectRequired", "subjectKind", "periodRequirement", "taskType", "documentSearch", "documentKeys", "documentQuery", "documentQuoteOverview"),
+                    "intents", List.of("id", "description", "toolIds", "subjectRequired", "subjectKind", "periodRequirement", "taskType", "documentSearch", "answerTable", "documentKeys", "documentQuery", "documentQuoteOverview"),
                     "tools", List.of("id", "description", "inputSchema", "outputSchema", "requiredPermissions", "timeoutMs", "authenticatedSelf"),
                     "documents", List.of("bucket", "prefix", "requiredPermissions"), "apps", List.of("name", "namespace", "requiredPermissions"),
                     "traces", List.of("service", "namespace", "requiredPermissions"), "repositories", List.of("projectId", "ref", "pathPrefix", "requiredPermissions")).entrySet())

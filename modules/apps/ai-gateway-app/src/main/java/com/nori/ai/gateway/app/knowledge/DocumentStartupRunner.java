@@ -69,7 +69,7 @@ public final class DocumentStartupRunner implements ReadinessPrecondition {
             }
         }catch(RuntimeException failure){com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(getClass().getName()),"DOCUMENT_STARTUP_RUNNER_FAILED",failure);throw new PreparationFailed();}
     }
-    private static String documentFingerprint(List<DocumentCorpus.Source> sources,DocumentCorpus.Limits limits,Environment environment){
+    public static String documentFingerprint(List<DocumentCorpus.Source> sources,DocumentCorpus.Limits limits,Environment environment){
         var normalized=sources.stream().map(s->Map.of("bucket",s.bucket(),"prefix",s.prefix(),"permissions",new TreeSet<>(s.permissions()))).toList();
         return EmbeddingSpace.digest(SchemaContracts.JSON.writeValueAsString(ordered(Map.of("sources",normalized,"limits",limits,"mask","mask-v1","s3Endpoint",environment.getProperty("ai.gateway.documents.s3Endpoint","")))));
     }

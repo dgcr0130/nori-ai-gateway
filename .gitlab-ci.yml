@@ -25,6 +25,8 @@ test:
     - git clone https://gitlab-ci-token:${CI_JOB_TOKEN}@gitlab.noricloud.org/norisystem/nori-tc/nori-common.git ../nori-common
     - bash ./gradlew build --no-daemon
   rules:
+    - if: '$AI_RUNTIME_CONFIG_ACTION'
+      when: never
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_COMMIT_BRANCH'
     - if: '$CI_COMMIT_TAG'
@@ -56,6 +58,8 @@ helm-validate:
       done
       rm chart-fixture.yaml invalid-app-config.yaml
   rules:
+    - if: '$AI_RUNTIME_CONFIG_ACTION'
+      when: never
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_COMMIT_BRANCH == "main"'
     - if: '$CI_COMMIT_TAG'
@@ -80,6 +84,8 @@ package:
     reports:
       dotenv: package.env
   rules:
+    - if: '$AI_RUNTIME_CONFIG_ACTION'
+      when: never
     - if: '$CI_COMMIT_BRANCH == "main"'
     - if: '$CI_COMMIT_TAG'
 
@@ -104,6 +110,8 @@ build:
       --destination $IMAGE_NAME:$IMAGE_TAG
       --destination $IMAGE_NAME:latest
   rules:
+    - if: '$AI_RUNTIME_CONFIG_ACTION'
+      when: never
     - if: '$CI_COMMIT_BRANCH == "main"'
     - if: '$CI_COMMIT_TAG'
 
@@ -130,6 +138,8 @@ scan:
   script:
     - trivy image --severity "$TRIVY_SEVERITY" --exit-code "$TRIVY_EXIT_CODE" --ignore-unfixed --no-progress "$IMAGE_NAME:$IMAGE_TAG"
   rules:
+    - if: '$AI_RUNTIME_CONFIG_ACTION'
+      when: never
     - if: '$CI_COMMIT_BRANCH == "main"'
     - if: '$CI_COMMIT_TAG'
 
@@ -153,26 +163,95 @@ migrate:
     paths: [flyway-info-after.txt]
     expire_in: 30 days
   rules:
+    - if: '$AI_RUNTIME_CONFIG_ACTION'
+      when: never
     - if: '$CI_COMMIT_BRANCH == "main"'
     - if: '$CI_COMMIT_TAG'
 
+.gateway-runtime-tools:
+  script:
+    - &gateway-runtime-tools |
+      set -eu
+      test "$(uname -m)" = x86_64
+      tools=$(mktemp -d)
+      trap 'rm -r "$tools"' EXIT
+      curl -fsSL https://get.helm.sh/helm-v3.19.0-linux-amd64.tar.gz -o "$tools/helm.tar.gz"
+      printf '%s  %s\n' a7f81ce08007091b86d8bd696eb4d86b8d0f2e1b9f6c714be62f82f96a594496 "$tools/helm.tar.gz" | sha256sum -c -
+      tar -xzf "$tools/helm.tar.gz" -C "$tools"
+      curl -fsSL https://dl.k8s.io/release/v1.32.2/bin/linux/amd64/kubectl -o "$tools/kubectl"
+      printf '%s  %s\n' 4f6a959dcc5b702135f8354cc7109b542a2933c46b808b248a214c1f69f817ea "$tools/kubectl" | sha256sum -c -
+      chmod u+x "$tools/kubectl"
+      export PATH="$tools/linux-amd64:$tools:$PATH"
+
 # 1800초 startupProbe 창과 그 뒤 readiness 전환을 기다립니다.
 deploy:
+  extends: .runtime-config-command
   stage: deploy
+  resource_group: gateway-runtime-config
   needs: ["scan", "migrate"]
   tags: [nori-msa]
-  image: harbor.nori.local/library/kubectl:1.32.2
   script:
+    - *gateway-runtime-tools
+    - bash ./gradlew :apps:ai-gateway-app:runtimeConfigStatus -PruntimeConfigStatusMode=CURRENT -PruntimeConfigStatusOutput=build/runtime-config/deploy-before.yaml -PruntimeConfigNetworkOutput=build/runtime-config/deploy-network-values.yaml --no-daemon
     - helm upgrade --install ai-gateway operations/deploy/helm/ai-gateway
       --namespace $NAMESPACE
       --set-file appConfig=config/ai-gateway.yaml
       --set-string app.imageTag=$IMAGE_TAG
       -f operations/deploy/helm/ai-gateway/values.yaml
       -f operations/deploy/helm/ai-gateway/values-prod.yaml
+      -f build/runtime-config/deploy-network-values.yaml
       --wait
       --timeout 2100s
   rules:
+    - if: '$AI_RUNTIME_CONFIG_ACTION'
+      when: never
     - if: '$CI_COMMIT_BRANCH == "main"'
       when: manual
     - if: '$CI_COMMIT_TAG'
       when: manual
+
+# config-only는 기존 Gateway DB 자격으로 의도/상태만 다룹니다. 이미지/TC/DDL job을 실행하지 않습니다.
+.runtime-config-command:
+  stage: check
+  tags: [nori-msa]
+  image: harbor.nori.local/library/maven:3.9-eclipse-temurin-21
+  variables:
+    AI_GATEWAY_DB_URL: "jdbc:postgresql://192.168.0.150:15432/nori_ai_gateway"
+  before_script:
+    - 'if [ -z "$AI_GATEWAY_DB_USER" ] || [ -z "$AI_GATEWAY_DB_PASSWORD" ]; then echo "기존 protected Gateway DB 자격이 필요합니다" >&2; exit 1; fi'
+    - git clone https://gitlab-ci-token:${CI_JOB_TOKEN}@gitlab.noricloud.org/norisystem/nori-tc/nori-common.git ../nori-common
+
+runtime-config-apply:
+  extends: .runtime-config-command
+  resource_group: gateway-runtime-config
+  script:
+    - *gateway-runtime-tools
+    - |
+      set -eu
+      # 잠금은 CURRENT부터 Gateway NetworkPolicy·의도 게시·상태 조회 전체를 감쌉니다.
+      bash ./gradlew :apps:ai-gateway-app:runtimeConfigStatus -PruntimeConfigStatusMode=CURRENT -PruntimeConfigStatusOutput=build/runtime-config/before.yaml -PruntimeConfigNetworkOutput=build/runtime-config/retained-network-values.yaml --no-daemon
+      helm template ai-gateway operations/deploy/helm/ai-gateway --namespace "$NAMESPACE" -f operations/deploy/helm/ai-gateway/values.yaml -f operations/deploy/helm/ai-gateway/values-prod.yaml -f build/runtime-config/retained-network-values.yaml --set-file appConfig=config/ai-gateway.yaml --set-string app.imageTag="$IMAGE_TAG" --show-only templates/networkpolicy.yaml > build/runtime-config/network-policy.yaml
+      kubectl apply --namespace "$NAMESPACE" -f build/runtime-config/network-policy.yaml
+      expected=$(awk '/^activeVersion:/ {print $2}' build/runtime-config/before.yaml)
+      test -n "$expected"
+      bash ./gradlew :apps:ai-gateway-app:runtimeConfigApply -PruntimeConfigSource=config/ai-gateway.yaml "-PruntimeConfigRequestId=$CI_PROJECT_ID:$CI_PIPELINE_ID" "-PruntimeConfigExpectedVersion=$expected" --no-daemon
+      bash ./gradlew :apps:ai-gateway-app:runtimeConfigStatus "-PactivationRequestId=$CI_PROJECT_ID:$CI_PIPELINE_ID" -PruntimeConfigStatusOutput=build/runtime-config/status.yaml --no-daemon
+  artifacts:
+    when: always
+    paths: [build/runtime-config/before.yaml, build/runtime-config/retained-network-values.yaml, build/runtime-config/network-policy.yaml, build/runtime-config/status.yaml]
+    expire_in: 30 days
+  rules:
+    - if: '$AI_RUNTIME_CONFIG_ACTION == "APPLY" && $CI_COMMIT_BRANCH == "main"'
+    - when: never
+
+runtime-config-status:
+  extends: .runtime-config-command
+  script:
+    - bash ./gradlew :apps:ai-gateway-app:runtimeConfigStatus -PruntimeConfigStatusMode=CURRENT -PruntimeConfigStatusOutput=build/runtime-config/status.yaml -PruntimeConfigNetworkOutput=build/runtime-config/retained-network-values.yaml --no-daemon
+  artifacts:
+    when: always
+    paths: [build/runtime-config/status.yaml, build/runtime-config/retained-network-values.yaml]
+    expire_in: 30 days
+  rules:
+    - if: '$AI_RUNTIME_CONFIG_ACTION == "STATUS" && $CI_COMMIT_BRANCH == "main"'
+    - when: never

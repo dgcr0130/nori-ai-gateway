@@ -4,7 +4,9 @@ ENV JAVA_OPTS="-XX:+UseG1GC -XX:+UseContainerSupport -XX:MaxRAMPercentage=50.0" 
     TZ=Asia/Seoul \
     USER_ID=3000 \
     GROUP_ID=2000 \
-    AI_GATEWAY_TOKENIZER_FILE=/app/tokenizer/qwen3-4b-thinking-2507.tokenizer.json
+    AI_GATEWAY_TOKENIZER_FILE=/app/tokenizer/qwen3-4b-thinking-2507.tokenizer.json \
+    AI_GATEWAY_CHAT_TEMPLATE_FILE=/app/model-profiles/tc-current-chat-template.json \
+    AI_GATEWAY_USAGE_CASES_FILE=/app/model-profiles/tc-current-usage-cases.json
 
 RUN groupadd -g ${GROUP_ID} mesgroup && \
     useradd -l -u ${USER_ID} -g mesgroup -m -s /bin/bash mesuser
@@ -13,6 +15,8 @@ RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
 COPY --chown=mesuser:mesgroup app.jar /app/app.jar
 # 1MiB를 넘는 tokenizer는 설정 볼륨 대신 이미지에 포함합니다.
 COPY --chown=mesuser:mesgroup modules/adapter/ai-gateway-inference-adapter/src/main/resources/tokenizer/qwen3-4b-thinking-2507.tokenizer.json /app/tokenizer/qwen3-4b-thinking-2507.tokenizer.json
+# 최초 프로필의 작은 계약 자산을 포함합니다. 후속 자산은 준비된 읽기 전용 mount를 참조할 수 있습니다.
+COPY --chown=mesuser:mesgroup config/model-profiles /app/model-profiles
 RUN mkdir -p /app/config && chown -R mesuser:mesgroup /app
 USER mesuser
 RUN java -Dai.djl.offline=true \

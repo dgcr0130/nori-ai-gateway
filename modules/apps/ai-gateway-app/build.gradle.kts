@@ -22,6 +22,15 @@ tasks.register<JavaExec>("renderRuntimeConfig") {
     doFirst { args(rootProject.file(source.get()).absolutePath, rootProject.file(output.get()).absolutePath) }
 }
 
+tasks.register<JavaExec>("runtimeConfigApply") {
+    group = "application"
+    description = "Gateway 설정의 새 영속 적용 의도만 게시합니다."
+    dependsOn("classes")
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass = "com.nori.ai.gateway.app.config.RuntimeConfigApplyCommand"
+    doFirst { setArgs(listOf("runtimeConfigSource", "runtimeConfigRequestId", "runtimeConfigExpectedVersion").mapNotNull { key -> providers.gradleProperty(key).orNull?.let { "--$key=$it" } }) }
+}
+
 tasks.register<JavaExec>("runtimeConfigStatus") {
     group = "application"
     description = "worker나 DDL 없이 현재 설정/배포 guard의 read-only snapshot을 조회합니다."
@@ -30,7 +39,7 @@ tasks.register<JavaExec>("runtimeConfigStatus") {
     mainClass = "com.nori.ai.gateway.app.config.RuntimeConfigStatusCommand"
     val keys = listOf("activationRequestId", "runtimeConfigStatusMode", "runtimeConfigStatusRequestId",
         "runtimeConfigExpectedStage", "runtimeConfigExpectedImageDigest", "runtimeConfigDeploymentRequestId",
-        "runtimeConfigExpectedGuardVersion", "runtimeConfigStatusOutput")
+        "runtimeConfigExpectedGuardVersion", "runtimeConfigStatusOutput", "runtimeConfigNetworkOutput")
     doFirst { setArgs(keys.mapNotNull { key -> providers.gradleProperty(key).orNull?.let { "--$key=$it" } }) }
 }
 
@@ -66,6 +75,8 @@ dependencies {
     testImplementation(libs.spring.ai.openai)
     testImplementation(libs.openai.java.okhttp)
     testImplementation("org.springframework:spring-jdbc")
+    // 기존 TC 소비 계약을 실제 배포 SDK bytes로 확인하며 제품 runtime에는 포함하지 않습니다.
+    testImplementation("com.nori.ai:ai-integration-spring-boot-starter:1.0.6") { isTransitive = false }
     testImplementation("org.springframework.kafka:spring-kafka")
     testImplementation("org.flywaydb:flyway-core")
     testImplementation(libs.nori.storage.starter)

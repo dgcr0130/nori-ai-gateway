@@ -653,6 +653,82 @@
             "tempo",
             "otlp"
           ]
+        },
+        "externalPeers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "cidr": {
+                "type": "string",
+                "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+/32$"
+              },
+              "namespace": {
+                "type": "string",
+                "minLength": 1
+              },
+              "podSelector": {
+                "type": "object",
+                "minProperties": 1,
+                "additionalProperties": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "oneOf": [
+              {
+                "required": [
+                  "cidr"
+                ],
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "namespace"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "podSelector"
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "required": [
+                  "namespace",
+                  "podSelector"
+                ],
+                "not": {
+                  "required": [
+                    "cidr"
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        "retainedRuntimeUrls": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^https?://"
+          }
+        },
+        "retainedSystemBackends": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^https?://"
+            }
+          }
         }
       },
       "required": [
@@ -762,6 +838,46 @@
         "liveness",
         "readiness",
         "startup"
+      ]
+    },
+    "modelAssets": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "volumes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name"
+            ]
+          }
+        },
+        "mounts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "mountPath": {
+                "type": "string",
+                "pattern": "^/"
+              }
+            },
+            "required": [
+              "name",
+              "mountPath"
+            ]
+          }
+        }
+      },
+      "required": [
+        "volumes",
+        "mounts"
       ]
     }
   },

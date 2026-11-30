@@ -17,6 +17,7 @@ public final class RuntimeConfigRegistry implements AutoCloseable {
         default org.springframework.core.env.Environment environment(){throw new IllegalStateException("저장 설정 환경이 없습니다");}
         default Optional<com.nori.ai.gateway.core.llm.EmbeddingProfile> embeddingProfile(){return Optional.empty();}
         default Optional<com.nori.ai.gateway.core.knowledge.EmbeddingSpace> embeddingSpace(){return Optional.empty();}
+        default com.nori.ai.gateway.integration.inference.OpenAiReadinessProbe.Observation probe(){throw new IllegalStateException("저장 모델 준비 관측이 없습니다");}
         default Reference bindKnowledge(com.nori.ai.gateway.core.scope.VerifiedSystemScope scope){return ()->{};}
         default Reference bindKnowledge(com.nori.ai.gateway.core.scope.VerifiedSystemScope scope,com.nori.ai.gateway.core.job.CancellationToken cancellation){return bindKnowledge(scope);}
         @Override void close();

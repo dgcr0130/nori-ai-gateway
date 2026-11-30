@@ -16,26 +16,30 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /** 앱/worker/DDL을 시작하지 않고 PostgreSQL의 한 read-only snapshot만 내보냅니다. */
 public final class RuntimeConfigStatusCommand {
-    public enum Mode { OPERATION, CURRENT_TC_DEPLOYMENT, TC_DEPLOYMENT_GUARD }
+    public enum Mode { CURRENT, OPERATION, CURRENT_TC_DEPLOYMENT, TC_DEPLOYMENT_GUARD }
     public record Request(Mode mode, String activationRequestId, String statusRequestId, String expectedStage,
-            String expectedImageDigest, String deploymentRequestId, Long expectedGuardVersion, Path output) {}
+            String expectedImageDigest, String deploymentRequestId, Long expectedGuardVersion, Path output,Path networkOutput) {
+        public Request(Mode mode,String activation,String query,String stage,String image,String deployment,Long guard,Path output){this(mode,activation,query,stage,image,deployment,guard,output,null);}
+    }
     @FunctionalInterface public interface Reader { Map<String,Object> read(Request request); }
     private static final Set<String> KEYS=Set.of("runtimeConfigStatusMode","activationRequestId","runtimeConfigStatusRequestId",
-            "runtimeConfigExpectedStage","runtimeConfigExpectedImageDigest","runtimeConfigDeploymentRequestId","runtimeConfigExpectedGuardVersion","runtimeConfigStatusOutput");
+            "runtimeConfigExpectedStage","runtimeConfigExpectedImageDigest","runtimeConfigDeploymentRequestId","runtimeConfigExpectedGuardVersion","runtimeConfigStatusOutput","runtimeConfigNetworkOutput");
     private RuntimeConfigStatusCommand() {}
     public static Request parse(String[] arguments) {
         var values=new LinkedHashMap<String,String>();
         for(String argument:arguments){int separator=argument.indexOf('=');if(!argument.startsWith("--")||separator<3)throw invalid();
             String key=argument.substring(2,separator),value=argument.substring(separator+1);
             if(!KEYS.contains(key)||value.isBlank()||values.putIfAbsent(key,value)!=null)throw invalid();}
-        Mode mode;try{mode=Mode.valueOf(values.getOrDefault("runtimeConfigStatusMode","OPERATION"));}catch(IllegalArgumentException failure){throw invalid();}
+        Mode mode;try{mode=Mode.valueOf(values.getOrDefault("runtimeConfigStatusMode",values.containsKey("activationRequestId")?"OPERATION":"CURRENT"));}catch(IllegalArgumentException failure){throw invalid();}
         Path output=Path.of(required(values,"runtimeConfigStatusOutput"));
         String activation=values.get("activationRequestId"),query=values.get("runtimeConfigStatusRequestId"),image=values.get("runtimeConfigExpectedImageDigest");
         String deployment=values.get("runtimeConfigDeploymentRequestId"),stage=values.get("runtimeConfigExpectedStage");Long guard=null;
         if(mode==Mode.OPERATION){identifier(activation);if(stage!=null&&!Set.of("PREPARE_REQUESTED","LIMIT_REQUESTED","LIMIT_ACTIVE_DRAINING","GATEWAY_DRAINED","TC_APPLY_PENDING","COMPLETED").contains(stage))throw invalid();}
-        else {identifier(query);if(image==null||!image.matches("sha256:[0-9a-f]{64}"))throw invalid();}
+        else if(mode!=Mode.CURRENT){identifier(query);if(image==null||!image.matches("sha256:[0-9a-f]{64}"))throw invalid();}
         if(mode==Mode.TC_DEPLOYMENT_GUARD){identifier(deployment);try{guard=Long.valueOf(required(values,"runtimeConfigExpectedGuardVersion"));}catch(NumberFormatException failure){throw invalid();}if(guard<1)throw invalid();}
-        return new Request(mode,activation,query,stage,image,deployment,guard,output);
+        Path network=values.containsKey("runtimeConfigNetworkOutput")?Path.of(values.get("runtimeConfigNetworkOutput")):null;
+        if(network!=null&&network.toAbsolutePath().normalize().equals(output.toAbsolutePath().normalize()))throw invalid();
+        return new Request(mode,activation,query,stage,image,deployment,guard,output,network);
     }
     public static int run(String[] arguments, Reader reader) {
         final Request request;try{request=parse(arguments);}catch(IllegalArgumentException failure){return 2;}
@@ -45,6 +49,7 @@ public final class RuntimeConfigStatusCommand {
             Path target=request.output().toAbsolutePath().normalize();Files.createDirectories(target.getParent());
             var options=new org.yaml.snakeyaml.DumperOptions();options.setDefaultFlowStyle(org.yaml.snakeyaml.DumperOptions.FlowStyle.BLOCK);
             Files.writeString(target,new org.yaml.snakeyaml.Yaml(options).dump(result),StandardCharsets.UTF_8);
+            if(request.networkOutput()!=null){Path network=request.networkOutput().toAbsolutePath().normalize();Files.createDirectories(network.getParent());Files.writeString(network,new org.yaml.snakeyaml.Yaml(options).dump(result.get("networkRetention")),StandardCharsets.UTF_8);}
             return 0;
         } catch(Exception failure) { return 4; }
     }
@@ -57,14 +62,17 @@ public final class RuntimeConfigStatusCommand {
         result.put("operationVersion",snapshot.operationVersion());result.put("stage",snapshot.stage());
         result.put("admissionOpen",snapshot.admissionOpen());result.put("limitEpoch",snapshot.epoch());
         result.put("normalizationPending",snapshot.normalizationPending());result.put("guardRequestId",snapshot.guard());
+        result.put("runtimeReady",snapshot.revision()!=null&&snapshot.admissionOpen()&&!snapshot.normalizationPending());
         result.put("drain",repository.drainSnapshot());
+        result.put("networkRetention",Map.of("netpol",Map.of("retainedRuntimeUrls",repository.referencedRuntimeUrls(),"retainedSystemBackends",repository.referencedSystemBackends())));
         if(snapshot.revision()==null){result.put("decision",request.mode()==Mode.OPERATION?"WAIT":"BOOTSTRAP_REQUIRED");return seal(result);}
         if(snapshot.operation()!=null)result.put("operation",repository.operationDetails(snapshot.operation()));
-        if(request.mode()==Mode.OPERATION){
+        if(request.mode()==Mode.CURRENT){result.put("decision",Boolean.TRUE.equals(result.get("runtimeReady"))?"READY":"WAIT");}
+        else if(request.mode()==Mode.OPERATION){
             if(snapshot.operation()==null||!request.activationRequestId().equals(repository.operationDetails(snapshot.operation()).get("request_id")))throw new IllegalStateException("설정 요청이 현재 operation과 다릅니다.");
             if("FAILED".equals(snapshot.stage()))throw new IllegalStateException("설정 operation이 실패했습니다.");
             if("COMPLETED".equals(snapshot.stage())&&request.expectedStage()!=null&&!"COMPLETED".equals(request.expectedStage()))throw new IllegalStateException("설정 operation의 요구 단계가 이미 끝났습니다.");
-            result.put("decision",request.expectedStage()==null||request.expectedStage().equals(snapshot.stage())?"READY":"WAIT");
+            result.put("decision",(request.expectedStage()==null?"COMPLETED".equals(snapshot.stage())&&!snapshot.normalizationPending():request.expectedStage().equals(snapshot.stage()))?"READY":"WAIT");
         }else if(request.mode()==Mode.CURRENT_TC_DEPLOYMENT){
             result.put("expectedImageDigest",request.expectedImageDigest());
             result.put("decision",snapshot.admissionOpen()&&"COMPLETED".equals(snapshot.stage())&&snapshot.guard()==null?"READY":"WAIT");

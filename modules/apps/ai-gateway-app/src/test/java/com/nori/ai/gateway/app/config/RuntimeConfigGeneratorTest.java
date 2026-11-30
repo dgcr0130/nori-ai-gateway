@@ -17,7 +17,7 @@ class RuntimeConfigGeneratorTest {
         Path elsewhere=Files.createDirectory(directory.resolve("other-host"));
         Files.writeString(elsewhere.resolve("proof.json"),peakEvidence());
         Path source=elsewhere.resolve("source.yaml");Files.writeString(source,text.replace("file: peak.json","file: proof.json"));
-        assertThat(RuntimeConfigGenerator.generate(RuntimeConfigDocument.read(source))).isEqualTo(generated);
+        assertThat(RuntimeConfigGenerator.generate(readStored(source))).isEqualTo(generated);
         Path output=elsewhere.resolve("artifact");RuntimeConfigGenerator.write(generated,output);
         Files.delete(directory.resolve("peak.json"));Files.delete(elsewhere.resolve("proof.json"));
         assertThat(RuntimeConfigGenerator.generate(RuntimeConfigDocument.readCandidate(output.resolve("gateway.yaml")))).isEqualTo(generated);
@@ -213,7 +213,19 @@ class RuntimeConfigGeneratorTest {
 
     private RuntimeConfigDocument read(String text) throws Exception {
         Path file = directory.resolve("ai-gateway.yaml"); Files.writeString(file, text);
-        return RuntimeConfigDocument.read(file);
+        if(text.contains("derivationContractVersion:"))return RuntimeConfigDocument.read(file);
+        return readStored(file);
+    }
+    /** 철회된 TC 산술은 기존 저장 후보의 bytes 재현 계약으로만 유지합니다. */
+    private RuntimeConfigDocument readStored(Path file) throws Exception {
+        var options=new org.yaml.snakeyaml.LoaderOptions();options.setAllowDuplicateKeys(false);
+        final Map<String,Object> root;
+        try{root=RuntimeConfigDocument.object(new org.yaml.snakeyaml.Yaml(new org.yaml.snakeyaml.constructor.SafeConstructor(options)).load(Files.readString(file)));}
+        catch(org.yaml.snakeyaml.error.YAMLException invalid){throw new IllegalArgumentException("기존 저장 fixture YAML 오류");}
+        var gateway=RuntimeConfigDocument.child(RuntimeConfigDocument.child(root,"ai"),"gateway");gateway.put("derivationContractVersion",2);gateway.put("tcRuntimeContractVersion",1);
+        var deployment=RuntimeConfigDocument.child(gateway,"tcDeployment");var evidence=RuntimeConfigDocument.child(deployment,"peakBoundEvidence");
+        evidence.put("file",file.toAbsolutePath().getParent().resolve((String)evidence.get("file")).normalize().toString());deployment.put("peakBoundEvidence",evidence);gateway.put("tcDeployment",deployment);
+        return RuntimeConfigDocument.fromGateway(gateway);
     }
 
     private String source(int running, int queued) throws Exception {

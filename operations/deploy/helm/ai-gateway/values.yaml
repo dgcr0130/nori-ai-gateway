@@ -32,7 +32,13 @@ configSecret:
 appConfig: ""
 systems: {}
 netpol:
+  externalPeers: {}
+  retainedRuntimeUrls: []
+  retainedSystemBackends: {}
   targets: {}
+modelAssets:
+  volumes: []
+  mounts: []
 probes:
   liveness:
     path: /actuator/health/liveness

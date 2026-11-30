@@ -101,7 +101,11 @@ public final class JobAdmissionService {
             if(!messages.insert(scope,conversation,new MessageRepository.Message(messageId,"user",sanitized.text(),json.writeValueAsString(request.requestFields().getOrDefault("resourceRefs",List.of())),"[]",null,null)))throw new Rejected(404,null,0);
             if(!conversations.touchAtMessage(scope,conversation,messageId))throw new Rejected(404,null,0);
             if(!jobs.insert(scope,new JobRepository.NewJob(jobId,conversation,request.idempotencyKey(),digest,request.path(),messageId,request.requestFields()),request.delegation()))throw new Rejected(404,null,0);
-            try { reservations.reserve(scope,jobId); }
+            try { var reserved=reservations.reserve(scope,jobId);
+                if(reserved.revisionReadinessRequired()&&(inferenceStates.isEmpty()||!inferenceStates.get().ready()
+                        ||inferenceStates.get().snapshot().identity()==null||!reserved.revision().equals(inferenceStates.get().snapshot().identity().configRevision())))
+                    throw new Rejected(503,"INFERENCE_UNAVAILABLE",60);
+            }
             catch(com.nori.ai.gateway.core.port.RuntimeReservationPort.Unavailable unavailable){throw new Rejected(503,unavailable.full()?"QUEUE_FULL":"INFERENCE_UNAVAILABLE",60);}
             // 활성 전환→시스템 검토→version 잠금과 역순이 되지 않게 예약 뒤 선형화합니다.
             knowledge.confirmReady(scope);

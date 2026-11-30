@@ -27,6 +27,7 @@ public final class RuntimeConfigGenerator {
     private RuntimeConfigGenerator() {}
 
     public static Allocation allocate(RuntimeConfigDocument input) {
+        if(input.derivationVersion()==3)return new Allocation(0,0,0,0,0,0,0);
         var deployment = input.tcDeployment(); var database = input.tcDatabase(); var tools = input.tcTool();
         int peak = deployment.peak();
         long pool = database.budget() / peak;
@@ -60,6 +61,7 @@ public final class RuntimeConfigGenerator {
     }
 
     public static Generated generate(RuntimeConfigDocument input) throws IOException {
+        if(input.derivationVersion()==3)return gatewayOnly(input);
         Allocation allocation = allocate(input);
         final byte[] evidence;
         if(input.tcDeployment().evidenceFile()==null)evidence=java.util.Base64.getDecoder().decode(input.tcDeployment().evidenceContentBase64());
@@ -121,6 +123,30 @@ public final class RuntimeConfigGenerator {
         return new Generated(revision, contentSha, relaySha, allocation, Map.of("ai", Map.of("gateway", normalized)), relay, helm);
     }
 
+    /** Gateway 정원은 하류의 배포·풀 변경과 독립입니다. 하류 송신만 별도 유한 정원으로 제한합니다. */
+    private static Generated gatewayOnly(RuntimeConfigDocument input) {
+        var normalized=new LinkedHashMap<>(input.gateway());normalized.put("derivationContractVersion",3);
+        normalized.put("capacity",Map.of("maxRunningJobs",input.capacity().running(),"maxQueuedJobs",input.capacity().queued(),
+            "queueWaitLimit",input.capacity().queueWait().toString(),"jobLifetimeLimit",input.capacity().lifetime().toString()));
+        var systems=child(normalized,"systems");var declared=normalized.containsKey("systemQuery")?child(normalized,"systemQuery"):Map.<String,Object>of();
+        if(!systems.keySet().containsAll(declared.keySet()))throw invalid("등록되지 않은 업무 송신 설정입니다");
+        var queries=new TreeMap<String,Object>();
+        systems.forEach((id,config)->{var system=object(config);if(system.get("tools") instanceof List<?> tools&&!tools.isEmpty()){
+            var query=declared.containsKey(id)?object(declared.get(id)):Map.<String,Object>of();fields(query,"protocolVersion","maxConcurrentRequestsPerInstance","maxQueuedRequestsPerInstance","queueWaitLimit");
+            int protocol=query.containsKey("protocolVersion")?integer(query.get("protocolVersion"),1):1;
+            if(protocol>2)throw invalid("지원하지 않는 업무 protocol입니다");
+            int concurrent=query.containsKey("maxConcurrentRequestsPerInstance")?integer(query.get("maxConcurrentRequestsPerInstance"),1):8;
+            int queued=query.containsKey("maxQueuedRequestsPerInstance")?integer(query.get("maxQueuedRequestsPerInstance"),0):Math.multiplyExact(Math.addExact(input.capacity().running(),input.capacity().queued()),com.nori.ai.gateway.core.workflow.ToolCallBudget.TOTAL);
+            Math.addExact(concurrent,queued);
+            var wait=query.containsKey("queueWaitLimit")?duration(query.get("queueWaitLimit")):java.time.Duration.ofSeconds(60);
+            queries.put(id,Map.of("protocolVersion",protocol,"maxConcurrentRequestsPerInstance",concurrent,"maxQueuedRequestsPerInstance",queued,"queueWaitLimit",wait.toString()));
+        }});
+        normalized.put("systemQuery",queries);
+        String hash=hash(bytes(normalized)),empty=hash(bytes(Map.of()));
+        normalized.put("runtime",Map.of("configRevision",hash,"normalizedSha256",hash,"activationRequiresFreshRuntimeVerification",true));
+        return new Generated(hash,hash,empty,allocate(input),Map.of("ai",Map.of("gateway",normalized)),Map.of(),Map.of("app",Map.of("replicaCount",input.gatewayReplicas())));
+    }
+
     /** 제한 후보는 기존 TC payload·업무/모델 참조를 유지합니다. 활성 CAS·접수 gate·drain은 P08의 책임입니다. */
     public static Generated limit(Generated current,Generated target) {
         var gateway=new LinkedHashMap<>(child(child(current.gateway(),"ai"),"gateway"));gateway.remove("runtime");
@@ -152,7 +178,7 @@ public final class RuntimeConfigGenerator {
         var expectedLimit=child(child(expectedGateway,"runtime"),"limit");expectedGateway.remove("runtime");
         if(!java.util.Arrays.equals(bytes(expectedGateway),bytes(gateway))||!java.util.Arrays.equals(bytes(expectedLimit),bytes(metadata)))throw invalid("제한 desired·참조·원천 불일치");
     }
-    private static Map<String,Long> pools(Map<String,Object> gateway) {
+    static Map<String,Long> pools(Map<String,Object> gateway) {
         var result=new TreeMap<String,Long>();var capacity=child(gateway,"capacity");long n=number(capacity.get("maxRunningJobs"),1),q=number(capacity.get("maxQueuedJobs"),0);
         result.put("JOB",n);result.put("ADMISSION",Math.addExact(n,q));
         if(gateway.containsKey("inference")) {

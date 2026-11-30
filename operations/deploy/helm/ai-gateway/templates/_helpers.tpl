@@ -38,7 +38,8 @@ app.kubernetes.io/instance: {{ .Release.Name }}
   {{- end -}}
   {{- if $system.repositories }}{{ $gitlab = true }}{{ end -}}
 {{- end -}}
-{{- if ne (toJson (sortAlpha $backends)) (toJson (keys .Values.systems | sortAlpha)) }}{{ fail "backend 시스템과 selector 키 집합이 다릅니다" }}{{ end -}}
+{{- range $id := $backends -}}{{- if not (hasKey $.Values.systems $id) }}{{ fail "backend 시스템의 selector가 없습니다" }}{{ end -}}{{- end -}}
+{{- range $id, $urls := (default dict .Values.netpol.retainedSystemBackends) -}}{{- if not (hasKey $.Values.systems $id) }}{{ fail "old backend 시스템의 selector가 없습니다" }}{{ end -}}{{- range $urls -}}{{- $_ := include "aigw.endpoint" (dict "url" . "explicit" false "ipv4" false) -}}{{- end -}}{{- end -}}
 {{- range $id, $system := .Values.systems -}}
   {{- $_ := required "backend namespace가 필요합니다" $system.backend.namespace -}}
   {{- $_ := required "backend podSelector가 필요합니다" $system.backend.podSelector -}}
@@ -48,8 +49,27 @@ app.kubernetes.io/instance: {{ .Release.Name }}
   {{- $_ := required (printf "공용 대상이 필요합니다: %s" $key) (index $targets $key) -}}
 {{- end -}}
 {{- if and $gitlab (not $targets.gitlab) }}{{ fail "등록 저장소의 GitLab 대상이 필요합니다" }}{{ end -}}
-{{- $_ := include "aigw.endpoint" (dict "url" $gateway.llm.baseUrl "explicit" true "ipv4" true) -}}
-{{- $_ := include "aigw.endpoint" (dict "url" $gateway.documents.s3Endpoint "explicit" true "ipv4" true) -}}
+{{- range $url := (include "aigw.runtimeUrls" . | fromJsonArray) -}}
+  {{- $endpoint := include "aigw.endpoint" (dict "url" $url "explicit" false "ipv4" false) | fromJson -}}
+  {{- if regexMatch "^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+$" $endpoint.host -}}
+    {{- $_ := include "aigw.endpoint" (dict "url" $url "explicit" false "ipv4" true) -}}
+  {{- else -}}
+    {{- $peer := required "DNS 목적지에는 준비된 Gateway egress peer가 필요합니다" (index (default dict $.Values.netpol.externalPeers) $endpoint.host) -}}
+    {{- if not $peer.cidr -}}{{- $_ := required "DNS peer namespace가 필요합니다" $peer.namespace -}}{{- $_ := required "DNS peer selector가 필요합니다" $peer.podSelector -}}{{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- /* 현재·준비 대상과 old Job/보류 추론 참조의 목적지를 함께 보존합니다. */ -}}
+{{- define "aigw.runtimeUrls" -}}
+{{- $gateway := (.Values.appConfig | fromYaml).ai.gateway -}}
+{{- $urls := list -}}
+{{- if $gateway.inference -}}
+  {{- range $role := list "generation" "embedding" -}}{{- range (dig $role "endpoints" (list) $gateway.inference) -}}{{- $urls = append $urls .baseUrl -}}{{- end -}}{{- end -}}
+{{- else if $gateway.llm -}}{{- $urls = append $urls $gateway.llm.baseUrl -}}{{- end -}}
+{{- if and $gateway.documents $gateway.documents.s3Endpoint -}}{{- $urls = append $urls $gateway.documents.s3Endpoint -}}{{- end -}}
+{{- range default (list) .Values.netpol.retainedRuntimeUrls -}}{{- $urls = append $urls . -}}{{- end -}}
+{{- $urls | uniq | sortAlpha | toJson -}}
 {{- end -}}
 
 {{- define "aigw.peer" -}}
