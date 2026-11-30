@@ -15,10 +15,15 @@ public record AnswerSnapshot(String questionMasked,JsonNode answer,JsonNode evid
         for(int i=0;i<evidence.size();i++) {
             var unit=evidence.get(i);
             if(!unit.path("number").isIntegralNumber()||unit.path("number").asInt()!=i+1||!unit.path("bodyMasked").isString()||!sha(unit.path("bodyMasked").asString()).equals(unit.path("bodySha256").asString())
-                    ||!unit.path("location").isObject()||!unit.path("permissions").isArray()||unit.path("permissions").isEmpty()||!Set.of("DOCUMENT","SYSTEM","LOG","TRACE","GIT").contains(unit.path("sourceType").asString()))throw new IllegalArgumentException("근거 스냅샷 결속이 다릅니다");
+                    ||!unit.path("location").isObject()||!unit.path("permissions").isArray()||unit.path("permissions").isEmpty()&&!authenticatedSelf(unit)||!Set.of("DOCUMENT","SYSTEM","LOG","TRACE","GIT").contains(unit.path("sourceType").asString()))throw new IllegalArgumentException("근거 스냅샷 결속이 다릅니다");
             for(var permission:unit.get("permissions"))if(!permission.isString()||permission.asString().isBlank())throw new IllegalArgumentException("근거 스냅샷 권한이 잘못되었습니다");
         }
         answer=answer.deepCopy();evidence=evidence.deepCopy();
+    }
+    private static boolean authenticatedSelf(JsonNode unit) {
+        var location=unit.path("location");String actor=location.path("actorSubject").asString("");
+        return unit.path("sourceType").asString().equals("SYSTEM")&&location.path("accessScope").asString().equals("AUTHENTICATED_SELF")
+            &&!actor.isBlank()&&(location.path("ref").asString().equals("actor:"+actor)||location.path("ref").asString().startsWith("actor:"+actor+":permission:"))&&!location.path("toolId").asString("").isBlank();
     }
     public static AnswerSnapshot create(String question,JsonNode answer,List<EvidenceUnit> units,String config) {
         var evidence=SchemaContracts.JSON.createArrayNode();
@@ -29,6 +34,9 @@ public record AnswerSnapshot(String questionMasked,JsonNode answer,JsonNode evid
                 row.put("status",unit.status()).put("observedAt",unit.observedAt());row.set("missingFields",SchemaContracts.JSON.valueToTree(unit.missingFields()));
                 row.set("retentionMeta",unit.retentionMeta());row.set("warnings",SchemaContracts.JSON.valueToTree(unit.warnings()));
             }
+        }
+        for(int i=0;i<units.size();i++)if(units.get(i).values()!=null&&units.get(i).values().has("incidentId")) {
+            var row=(tools.jackson.databind.node.ObjectNode)evidence.get(i);row.set("incident",units.get(i).values());row.put("stepId",units.get(i).stepId());
         }
         return new AnswerSnapshot(question,answer,evidence,config);
     }

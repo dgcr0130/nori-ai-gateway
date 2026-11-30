@@ -56,9 +56,10 @@ public final class SourceAuthorizationStep {
         attempt.claimEvaluation();
         if (!java.util.Objects.equals(binding.ownerSystem(),scope.boundSystem()) || !binding.actorRef().equals(scope.actorRef()) || !binding.sub().equals(scope.sub())
                 || !binding.requestId().equals(scope.requestId()) || !binding.jobId().equals(scope.requestId()) || !call.sub().equals(scope.sub())
-                || binding.manifestRequiredPermissions().isEmpty()) { attempt.close(); return new StepDenied(); }
+                ) { attempt.close(); return new StepDenied(); }
         var mapping=permissions.find(binding.sourceRef());
-        if (mapping.isEmpty() || !mapping.get().requiredPermCodes().containsAll(binding.manifestRequiredPermissions())) { attempt.close(); return new StepDenied(); }
+        if (mapping.isEmpty() || binding.manifestRequiredPermissions().isEmpty()&&!mapping.get().authenticatedSelf()
+                || !mapping.get().requiredPermCodes().containsAll(binding.manifestRequiredPermissions())) { attempt.close(); return new StepDenied(); }
         Decision decision=authorizeBefore(binding.sourceRef(),scope,call);
         if (decision instanceof Granted granted) {
             if (!granted.allowed().containsAll(binding.manifestRequiredPermissions())) { attempt.close(); return new StepDenied(); }

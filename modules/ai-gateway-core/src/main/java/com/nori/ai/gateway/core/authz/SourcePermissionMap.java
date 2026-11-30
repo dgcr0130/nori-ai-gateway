@@ -4,10 +4,11 @@ import com.nori.ai.gateway.core.registry.SchemaContracts;
 import java.util.*;
 
 public final class SourcePermissionMap {
-    public record Entry(Set<String> requiredPermCodes, boolean mockOnly) {
+    public record Entry(Set<String> requiredPermCodes, boolean mockOnly, boolean authenticatedSelf) {
+        public Entry(Set<String> requiredPermCodes,boolean mockOnly){this(requiredPermCodes,mockOnly,false);}
         public Entry {
             requiredPermCodes = Set.copyOf(requiredPermCodes);
-            if (requiredPermCodes.isEmpty() || requiredPermCodes.stream().anyMatch(p -> !validPermission(p)))
+            if (requiredPermCodes.isEmpty()&&!authenticatedSelf || authenticatedSelf&&!requiredPermCodes.isEmpty() || requiredPermCodes.stream().anyMatch(p -> !validPermission(p)))
                 throw new IllegalArgumentException("Source 권한 매핑이 잘못되었습니다");
         }
     }

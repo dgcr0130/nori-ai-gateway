@@ -7,14 +7,17 @@ import com.nori.ai.gateway.core.budget.PromptReducer;
 import com.nori.ai.gateway.core.budget.TokenBudgetPolicy;
 import com.nori.ai.gateway.core.expiry.ExpiryCheckpoint;
 import com.nori.ai.gateway.core.job.JobContext;
+import com.nori.ai.gateway.core.knowledge.SearchText;
 import com.nori.ai.gateway.core.port.InferenceClient;
 import com.nori.ai.gateway.core.registry.SchemaContracts;
 import com.nori.ai.gateway.core.result.ErrorCode;
 import com.nori.ai.gateway.core.workflow.ComposerOutcome;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import tools.jackson.databind.node.ObjectNode;
@@ -39,7 +42,9 @@ public final class ComposerService {
      * 요구 근거 하나의 서버 수집 상태(SPEC §28.8, Plan §16.3 R4): 근거 코드·상태·근거 단계 ID·현재 READ 가 제공하지 않는 요청 항목. 원문·PII 는 없다.
      * 근거 계획이 없는 실행은 비어 있으며 그때 data 구획에 coverage 를 싣지 않는다.
      */
-    public record CoverageDigest(String need, String status, List<String> sources, List<String> missingItems) {
+    public record CoverageDigest(String need, String status, List<String> sources, List<String> missingItems,
+            @com.fasterxml.jackson.annotation.JsonIgnore com.nori.ai.gateway.core.workflow.EvidenceCoverage.Requirement requirement) {
+        public CoverageDigest(String need,String status,List<String> sources,List<String> missingItems){this(need,status,sources,missingItems,null);}
         public CoverageDigest { Objects.requireNonNull(need); Objects.requireNonNull(status); sources = List.copyOf(sources); missingItems = List.copyOf(missingItems); }
     }
 
@@ -196,12 +201,18 @@ public final class ComposerService {
         return fits(grounded(job,job.requestInput().maskedQuestion(),List.of(),Optional.empty()));
     }
     public boolean fitsGrounded(JobContext job,List<com.nori.ai.gateway.core.workflow.EvidenceUnit> units,Optional<ClassificationService.HistoryPair> history) {
-        try {return fits(grounded(job,job.requestInput().maskedQuestion(),units,history));}
+        return fitsGrounded(job,units,history,List.of());
+    }
+    public boolean fitsGrounded(JobContext job,List<com.nori.ai.gateway.core.workflow.EvidenceUnit> units,Optional<ClassificationService.HistoryPair> history,List<CoverageDigest> coverage) {
+        try {return fits(grounded(job,job.requestInput().maskedQuestion(),units,history,coverage));}
         catch(IllegalArgumentException invalid){com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(ComposerService.class.getName()),"COMPOSER_SERVICE_FAILED",invalid);return false;}
     }
     private boolean fits(Grounded value) {return value.reduction().withinBudget()&&answers.count(value.data())<=evidenceTokens&&answers.count(value.output().schema())<=evidenceTokens;}
     private Grounded grounded(JobContext job,String question,List<com.nori.ai.gateway.core.workflow.EvidenceUnit> units,Optional<ClassificationService.HistoryPair> history) {
-        String data=GroundedFacts.data(question,units,history);var output=GroundedFacts.output(units.size());
+        return grounded(job,question,units,history,List.of());
+    }
+    private Grounded grounded(JobContext job,String question,List<com.nori.ai.gateway.core.workflow.EvidenceUnit> units,Optional<ClassificationService.HistoryPair> history,List<CoverageDigest> coverage) {
+        String data=GroundedFacts.data(question,units,history,coverage);var output=GroundedFacts.output(units.size());
         var draft=new PromptDraft(groundedPrompt,"boundSystem: "+job.scope().boundSystem().name(),List.of(),List.of(),"",List.of(),List.of(),question);
         var reduction=reducer.reduce(CallType.COMPOSER,draft,value->List.of(new ChatMessage(ChatMessage.Role.SYSTEM,groundedPrompt+"\nboundSystem: "+job.scope().boundSystem().name()),new ChatMessage(ChatMessage.Role.USER,data)));
         return new Grounded(List.copyOf(units),data,output,reduction);
@@ -234,8 +245,8 @@ public final class ComposerService {
         if(prepared.units().isEmpty()||prepared.units().stream().allMatch(GroundedAnswerAssembly::summary))
             return assembleGrounded(job,prepared,new FactCheck.Checked(List.of(),false),0);
         try {
-            if(answers.count(prepared.output().schema())>evidenceTokens){observer.diagnostic(job.jobId(),CallType.COMPOSER,LlmDiagnostic.OUTPUT_CONSTRAINT_BUDGET);return failed(ComposerOutcome.INPUT_BUDGET_EXCEEDED,0,prepared.reduction().steps());}
-            if(!fits(prepared))return failed(ComposerOutcome.INPUT_BUDGET_EXCEEDED,0,prepared.reduction().steps());
+            if(answers.count(prepared.output().schema())>evidenceTokens){observer.diagnostic(job.jobId(),CallType.COMPOSER,LlmDiagnostic.OUTPUT_CONSTRAINT_BUDGET);return incidentOrFailed(job,prepared,ComposerOutcome.INPUT_BUDGET_EXCEEDED,0);}
+            if(!fits(prepared))return incidentOrFailed(job,prepared,ComposerOutcome.INPUT_BUDGET_EXCEEDED,0);
         }catch(IllegalArgumentException uncountable){com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(ComposerService.class.getName()),"COMPOSER_SERVICE_FAILED",uncountable);return failed(ComposerOutcome.LLM_UNAVAILABLE,0,prepared.reduction().steps());}
         expiry.assertLive(job.cancellation());InferenceClient.ChatOutcome outcome;
         try(var observed=observer.open(job.jobId(),CallType.COMPOSER,prepared.reduction().messages())) {
@@ -375,6 +386,10 @@ public final class ComposerService {
         var presentation=presentations.getOrDefault(job.scope().boundSystem(),defaultPresentation);
         var answer=GroundedAnswerAssembly.assemble(checked,prepared.units(),presentation.descriptions(),tables?presentation.tableTools():Set.of());
         return groundedResult(job,answer,prepared.units(),calls,prepared.reduction().steps());
+    }
+    private Result incidentOrFailed(JobContext job,Grounded prepared,ComposerOutcome outcome,int calls) {
+        if(IncidentReport.present(prepared.units()))return assembleGrounded(job,prepared,new FactCheck.Checked(List.of(),true),calls);
+        return failed(outcome,calls,prepared.reduction().steps());
     }
     private Result groundedResult(JobContext job,com.nori.ai.gateway.core.result.GroundedAnswer answer,List<com.nori.ai.gateway.core.workflow.EvidenceUnit> units,int calls,List<PromptReducer.Step> steps) {
             answer=QuestionAnswerShape.apply(job.requestInput().maskedQuestion(),answer,reason->observer.diagnostic(job.jobId(),CallType.COMPOSER,reason));

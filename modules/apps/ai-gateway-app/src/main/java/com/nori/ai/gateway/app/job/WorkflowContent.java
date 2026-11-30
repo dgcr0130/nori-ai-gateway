@@ -20,7 +20,7 @@ final class WorkflowContent {
     }
     static ToolResultEnvelope tool(ToolResultEnvelope original,CapabilityManifest manifest,VerifiedSystemScope scope,ContentSanitizer sanitizer) {
         var hits=EvidenceAssembler.projectKnowledge(manifest,original,scope);
-        var blocks=original.blocks().stream().map(block->manifest.toolKind()==com.nori.ai.gateway.core.registry.ToolKind.TRACE?traceMetadata(block,block(block,hits,"items",sanitizer)):block(block,hits,"items",sanitizer)).toList();
+        var blocks=original.blocks().stream().map(block->manifest.toolKind()==com.nori.ai.gateway.core.registry.ToolKind.TRACE?traceMetadata(block,block(block,hits,"items",sanitizer)):manifest.toolKind()==com.nori.ai.gateway.core.registry.ToolKind.GIT?gitMetadata(block,block(block,hits,"items",sanitizer)):block(block,hits,"items",sanitizer)).toList();
         var claims=original.claims().stream().map(claim->new Claim(claim.claimId(),claim.verdict(),text(claim.text(),sanitizer),claim.evidenceRefs())).toList();
         return new ToolResultEnvelope(original.toolExecutionId(),original.capabilityId(),original.contractVersion(),original.schemaDigest(),original.ownerSystem(),original.status(),original.dataRef(),original.evidenceRefs(),original.observedAt(),original.sourceRevision(),original.missingFields().stream().map(value->sanitizer.sanitize(value).text()).toList(),original.warnings(),original.errorCode(),original.traceId(),original.metadata(),original.clarification(),blocks,claims,original.evidence(),original.citations(),original.composerInputs());
     }
@@ -67,6 +67,15 @@ final class WorkflowContent {
                 String service=string(span,"service"),version=string(span,"serviceVersion");
                 if(service!=null&&!service.isBlank()&&version!=null&&version.matches("[1-9][0-9]*")&&fitsLong(version))target.put("serviceVersion",version);
             }
+        }
+        return new ResultBlock(masked.type(),masked.dataRef(),content);
+    }
+    /** commit 식별자는 자유 본문과 달리 검증된 hex 형식 그대로 결속합니다. */
+    private static ResultBlock gitMetadata(ResultBlock original,ResultBlock masked) {
+        if(original.content()==null||!original.content().path("items").isArray())return masked;
+        var content=masked.content().deepCopy();var source=original.content().path("items");var target=content.path("items");
+        for(int i=0;i<source.size();i++)if(target.get(i).isObject())for(String key:List.of("ref","requestedRef","resolvedCommit","deployedSourceCommit")) {
+            String value=string(source.get(i),key);if(value!=null&&value.matches("[0-9a-f]{40}|[0-9a-f]{64}"))((tools.jackson.databind.node.ObjectNode)target.get(i)).put(key,value);
         }
         return new ResultBlock(masked.type(),masked.dataRef(),content);
     }

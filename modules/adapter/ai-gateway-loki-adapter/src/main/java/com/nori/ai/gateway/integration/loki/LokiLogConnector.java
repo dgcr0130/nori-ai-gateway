@@ -19,8 +19,9 @@ public final class LokiLogConnector {
         @Override public String toString() { return "LogLine[보호됨]"; }
     }
     public record LogResult(ResultStatus status, List<LogLine> items, List<TimeWindow> missingRanges,
-            Set<Warning> warnings, int rejectedLabels) {
-        public LogResult { items = List.copyOf(items); missingRanges = List.copyOf(missingRanges); warnings = Set.copyOf(warnings); }
+            Set<Warning> warnings, int rejectedLabels, List<SourceCoverage> sourceCoverage) {
+        public LogResult(ResultStatus status,List<LogLine> items,List<TimeWindow> missing,Set<Warning> warnings,int rejected){this(status,items,missing,warnings,rejected,List.of());}
+        public LogResult { items = List.copyOf(items); missingRanges = List.copyOf(missingRanges); warnings = Set.copyOf(warnings); sourceCoverage=List.copyOf(sourceCoverage); }
         @Override public String toString() { return "LogResult[status=" + status + ", count=" + items.size() + "]"; }
     }
     record Batch(List<LogLine> items, int rawCount, Instant oldestAt, int rejectedLabels) {}
@@ -38,86 +39,101 @@ public final class LokiLogConnector {
         catch(SourceReadAccess.GuardStopped stopped){com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(LokiLogConnector.class.getName()),"LOKI_LOG_CONNECTOR_FAILED",stopped);throw stopped.rethrow();}
         catch(SourceReadAccess.Rejected rejected){com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(LokiLogConnector.class.getName()),"LOKI_LOG_CONNECTOR_FAILED",rejected);return result(rejected.status());}
     }
+    private static final class AppScan {
+        final SystemSourceScope.App app; final TimeWindow requested;
+        final List<TimeWindow> scanned=new ArrayList<>(), missing=new ArrayList<>(), unverified=new ArrayList<>();
+        final Set<String> limitations=new LinkedHashSet<>();final List<SourceCoverage.RangeIssue> issues=new ArrayList<>();final Deque<TimeWindow> pending=new ArrayDeque<>();
+        final List<LogLine> items=new ArrayList<>();TimeWindow available;Instant nextEnd;
+        AppScan(SystemSourceScope.App app,TimeWindow requested){this.app=app;this.requested=requested;}
+        TimeWindow next(Duration split) {
+            if(!pending.isEmpty())return pending.removeFirst();
+            if(available==null||!nextEnd.isAfter(available.startAt()))return null;
+            Instant start=nextEnd.minus(split);if(start.isBefore(available.startAt()))start=available.startAt();
+            var value=new TimeWindow(start,nextEnd);nextEnd=start;return value;
+        }
+        void remaining(String reason) {
+            if(!pending.isEmpty()){pending.forEach(r->issues.add(new SourceCoverage.RangeIssue(reason,r)));missing.addAll(pending);pending.clear();limitations.add(reason);}
+            if(available!=null&&nextEnd.isAfter(available.startAt())){missing.add(new TimeWindow(available.startAt(),nextEnd));issues.add(new SourceCoverage.RangeIssue(reason,new TimeWindow(available.startAt(),nextEnd)));nextEnd=available.startAt();limitations.add(reason);}
+        }
+        SourceCoverage coverage(){return new SourceCoverage(app.name(),app.namespace(),requested,merge(scanned),merge(missing),merge(unverified),List.copyOf(limitations),issues);}
+    }
     private LogResult searchGuarded(SourceReadAccess.Request request,LogQuery query) {
         Objects.requireNonNull(query);
         if(request.locations().apps().isEmpty())return result(ResultStatus.DENIED);
-        if (query.limit() > properties.maxLinesTotal()) throw new IllegalArgumentException("조회 건수가 전체 상한을 초과했습니다");
-        ResultStatus granted = access.check(request, request.sourceAllowlistRef());
-        if (granted != ResultStatus.SUCCESS) return result(granted);
-        long deadline = http.deadline(properties.stepDeadline());
-        var items = new ArrayList<LogLine>(); var missing = new ArrayList<TimeWindow>(); var warnings = new HashSet<Warning>();
-        TimeWindow window = query.window();
-        Map<String, TimeWindow> appWindows = new LinkedHashMap<>();
+        if(query.limit()>properties.maxLinesTotal())throw new IllegalArgumentException("조회 건수가 전체 상한을 초과했습니다");
+        var authorized=access.check(request,request.sourceAllowlistRef());if(authorized!=ResultStatus.SUCCESS)return result(authorized);
+        if(request.locations().apps().stream().anyMatch(app->!request.scope().perm().containsAll(app.requiredPermissions())))return result(ResultStatus.DENIED);
+        long deadline=http.deadline(properties.stepDeadline());var scans=new ArrayList<AppScan>();var warnings=new HashSet<Warning>();
+        request.locations().apps().forEach(app->scans.add(new AppScan(app,query.window())));
         try {
-            Instant classifiedAt = clock.instant();
-            for (var location : request.locations().apps()) {
-                String app=location.namespace()+"/"+location.name();
-                if(!request.scope().perm().containsAll(location.requiredPermissions()))return result(ResultStatus.DENIED);
-                var oldest = retention.find(LokiSourcePolicy.retentionSourceId(request.scope().boundSystem().name(),location.namespace(),location.name()));
-                var classification = new RetentionClassifier().classify(window, oldest.<SourceRetentionAttributes>map(
-                    value -> new SourceRetentionAttributes.VerifiedOldest(value.verifiedOldestAt())).orElseGet(SourceRetentionAttributes.Unverified::new), classifiedAt);
-                if (classification instanceof RetentionClassifier.OutOfRetention outside) missing.addAll(outside.missingRanges());
-                if (classification instanceof RetentionClassifier.Partial partial) {
-                    appWindows.put(app, partial.queryWindow()); missing.addAll(partial.missingRanges()); warnings.addAll(partial.warnings());
-                }
-                if (classification instanceof RetentionClassifier.Full full) { appWindows.put(app, full.queryWindow()); warnings.addAll(full.warnings()); }
+            for(var scan:scans) {
+                var app=scan.app;
+                var oldest=retention.find(LokiSourcePolicy.retentionSourceId(request.scope().boundSystem().name(),app.namespace(),app.name()));
+                var classified=new RetentionClassifier().classify(query.window(),oldest.<SourceRetentionAttributes>map(v->new SourceRetentionAttributes.VerifiedOldest(v.verifiedOldestAt())).orElseGet(SourceRetentionAttributes.Unverified::new),clock.instant());
+                if(classified instanceof RetentionClassifier.OutOfRetention out){scan.missing.addAll(out.missingRanges());scan.limitations.add("OUT_OF_RETENTION");out.missingRanges().forEach(r->scan.issues.add(new SourceCoverage.RangeIssue("OUT_OF_RETENTION",r)));}
+                if(classified instanceof RetentionClassifier.Partial part){scan.available=part.queryWindow();scan.missing.addAll(part.missingRanges());scan.limitations.add("RETENTION_GAP");part.missingRanges().forEach(r->scan.issues.add(new SourceCoverage.RangeIssue("RETENTION_GAP",r)));warnings.addAll(part.warnings());}
+                if(classified instanceof RetentionClassifier.Full full){scan.available=full.queryWindow();warnings.addAll(full.warnings());}
+                if(oldest.isEmpty()){scan.unverified.add(query.window());scan.limitations.add("RETENTION_UNKNOWN");scan.issues.add(new SourceCoverage.RangeIssue("RETENTION_UNKNOWN",query.window()));}
+                if(scan.available!=null)scan.nextEnd=scan.available.endAt();
             }
-            if (appWindows.isEmpty()) return new LogResult(ResultStatus.OUT_OF_RETENTION, List.of(), List.of(window), Set.of(), 0);
-            Instant earliest = appWindows.values().stream().map(TimeWindow::startAt).min(Comparator.naturalOrder()).orElseThrow();
-            window = new TimeWindow(earliest, window.endAt());
-        } catch (SourceReadAccess.GuardStopped | SourceReadAccess.Rejected guarded) {com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(LokiLogConnector.class.getName()),"LOKI_LOG_CONNECTOR_FAILED",guarded); throw guarded; }
-        catch (RuntimeException failure) {com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(LokiLogConnector.class.getName()),"LOKI_LOG_CONNECTOR_FAILED",failure); return result(ResultStatus.SOURCE_UNAVAILABLE); }
-        int rejected = 0;
-        Instant end = window.endAt();
-        while (end.isAfter(window.startAt())) {
-            if(items.size()>=query.limit()){missing.add(new TimeWindow(window.startAt(),end));return finish(items,missing,warnings,rejected);}
-            Instant candidate = end.minus(properties.splitInterval());
-            Instant start = candidate.isBefore(window.startAt()) ? window.startAt() : candidate;
-            for (var location : request.locations().apps()) {
-                String app=location.namespace()+"/"+location.name();
-                TimeWindow appWindow = appWindows.get(app);
-                if (appWindow == null || !appWindow.startAt().isBefore(end)) continue;
-                Instant appStart = appWindow.startAt().isAfter(start) ? appWindow.startAt() : start;
-                TimeWindow subwindow = new TimeWindow(appStart, end);
-                if (http.expired(deadline)) {
-                    missing.add(new TimeWindow(window.startAt(), end));
-                    return finish(items, missing, warnings, rejected);
-                }
-                // 긴 조회 중 폐기된 현재 권한도 다음 Source 호출 전에 다시 확인합니다.
-                ResultStatus authorized = access.check(request, request.sourceAllowlistRef());
-                if (authorized != ResultStatus.SUCCESS) return result(authorized);
+        } catch(SourceReadAccess.GuardStopped|SourceReadAccess.Rejected guarded){throw guarded;}
+        catch(RuntimeException failure){
+            for(var scan:scans){scan.missing.add(query.window());scan.limitations.add("RETENTION_SOURCE_FAILURE");scan.issues.add(new SourceCoverage.RangeIssue("RETENTION_SOURCE_FAILURE",query.window()));}
+            return finish(scans,warnings,0,ResultStatus.SOURCE_UNAVAILABLE);
+        }
+        if(scans.stream().allMatch(s->s.available==null))return finish(scans,warnings,0,ResultStatus.OUT_OF_RETENTION);
+        int rejected=0;String stopped=null;
+        // 같은 앱의 보충 조회가 다른 앱의 첫 조회를 선점하지 않도록 한 번씩 순회합니다.
+        outer: while(true) {
+            boolean worked=false;
+            for(var scan:scans) {
+                var range=scan.next(properties.splitInterval());if(range==null)continue;worked=true;
+                if(http.expired(deadline)){scan.pending.addFirst(range);stopped="DEADLINE";break outer;}
+                int replacing=(int)scan.items.stream().filter(v->inside(v.occurredAt(),range)).count();
+                int remaining=query.limit()-scans.stream().mapToInt(s->s.items.size()).sum()+replacing;
+                if(remaining==0){scan.pending.addFirst(range);stopped="TOTAL_LIMIT";break outer;}
+                int limit=Math.min(properties.limitPerQuery(),remaining);
+                authorized=access.check(request,request.sourceAllowlistRef());if(authorized!=ResultStatus.SUCCESS)return result(authorized);
                 try {
-                    Batch batch = query(http, location.name(),location.namespace(), query.terms(), subwindow, properties.limitPerQuery(), "backward", deadline,()->access.require(request,request.sourceAllowlistRef()));
-                    rejected += batch.rejectedLabels();
-                    if (batch.rawCount() >= properties.limitPerQuery() && batch.oldestAt() != null && appStart.isBefore(batch.oldestAt()))
-                        missing.add(new TimeWindow(appStart, batch.oldestAt()));
-                    items.addAll(batch.items());
-                    items.sort(Comparator.comparing(LogLine::occurredAt).reversed());
-                    if(items.size()>query.limit()) {
-                        items.subList(query.limit(),items.size()).clear();
-                        Instant retainedOldest=items.getLast().occurredAt();
-                        if(appStart.isBefore(retainedOldest))missing.add(new TimeWindow(appStart,retainedOldest));
+                    Batch batch=query(http,scan.app.name(),scan.app.namespace(),query.terms(),range,limit,"backward",deadline,()->access.require(request,request.sourceAllowlistRef()));
+                    scan.scanned.add(range);rejected+=batch.rejectedLabels();
+                    scan.items.removeIf(v->inside(v.occurredAt(),range));scan.items.addAll(batch.items());
+                    if(batch.rejectedLabels()>0){scan.unverified.add(range);scan.limitations.add("FOREIGN_LABELS_REJECTED");scan.issues.add(new SourceCoverage.RangeIssue("FOREIGN_LABELS_REJECTED",range));}
+                    if(batch.rawCount()>=limit&&batch.oldestAt()!=null) {
+                        Instant boundary=batch.oldestAt(),after=boundary.plusNanos(1);
+                        if(range.startAt().equals(boundary)&&range.endAt().equals(after)) {
+                            scan.unverified.add(range);scan.limitations.add("SAME_TIMESTAMP_SATURATION");scan.issues.add(new SourceCoverage.RangeIssue("SAME_TIMESTAMP_SATURATION",range));
+                        } else {
+                            // 경계 bucket을 별도 확인해야 같은 시각의 미수신 행을 잃지 않습니다.
+                            scan.pending.addFirst(new TimeWindow(boundary,after));
+                            if(range.startAt().isBefore(boundary))scan.pending.addLast(new TimeWindow(range.startAt(),boundary));
+                        }
                     }
-                } catch (SourceHttpClient.Failure failure) {com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(LokiLogConnector.class.getName()),"LOKI_LOG_CONNECTOR_FAILED",failure);
-                    if (!failure.deadline()) return result(ResultStatus.SOURCE_UNAVAILABLE);
-                    missing.add(new TimeWindow(window.startAt(), end));
-                    return finish(items, missing, warnings, rejected);
-                } catch (SourceReadAccess.GuardStopped | SourceReadAccess.Rejected guarded) {com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(LokiLogConnector.class.getName()),"LOKI_LOG_CONNECTOR_FAILED",guarded); throw guarded; }
-        catch (RuntimeException failure) {com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(LokiLogConnector.class.getName()),"LOKI_LOG_CONNECTOR_FAILED",failure); return result(ResultStatus.SOURCE_UNAVAILABLE); }
+                } catch(SourceReadAccess.GuardStopped|SourceReadAccess.Rejected guarded){throw guarded;}
+                catch(SourceHttpClient.Failure failure){scan.missing.add(range);scan.limitations.add(failure.deadline()?"DEADLINE":"SOURCE_FAILURE");scan.issues.add(new SourceCoverage.RangeIssue(failure.deadline()?"DEADLINE":"SOURCE_FAILURE",range));stopped=failure.deadline()?"DEADLINE":"SOURCE_FAILURE";break outer;}
+                catch(RuntimeException failure){scan.missing.add(range);scan.limitations.add("SOURCE_FAILURE");scan.issues.add(new SourceCoverage.RangeIssue("SOURCE_FAILURE",range));stopped="SOURCE_FAILURE";break outer;}
             }
-            end = start;
+            if(!worked)break;
         }
-        return finish(items, missing, warnings, rejected);
+        if(stopped!=null)for(var scan:scans)scan.remaining(stopped);
+        return finish(scans,warnings,rejected,stopped!=null&&stopped.equals("SOURCE_FAILURE")?ResultStatus.SOURCE_UNAVAILABLE:null);
     }
-    private static LogResult result(ResultStatus status) { return new LogResult(status, List.of(), List.of(), Set.of(), 0); }
-    private static LogResult finish(List<LogLine> items, List<TimeWindow> missing, Set<Warning> warnings, int rejected) {
-        var merged = new ArrayList<TimeWindow>();
-        for (TimeWindow current : missing.stream().sorted(Comparator.comparing(TimeWindow::startAt)).toList()) {
-            if (merged.isEmpty() || merged.getLast().endAt().isBefore(current.startAt())) merged.add(current);
-            else { TimeWindow last = merged.removeLast(); merged.add(new TimeWindow(last.startAt(), last.endAt().isAfter(current.endAt()) ? last.endAt() : current.endAt())); }
+    private static boolean inside(Instant at,TimeWindow range){return !at.isBefore(range.startAt())&&at.isBefore(range.endAt());}
+    private static LogResult result(ResultStatus status){return new LogResult(status,List.of(),List.of(),Set.of(),0);}
+    private static LogResult finish(List<AppScan> scans,Set<Warning> warnings,int rejected,ResultStatus failure) {
+        var items=scans.stream().flatMap(s->s.items.stream()).sorted(Comparator.comparing(LogLine::occurredAt).reversed()).toList();
+        var missing=merge(scans.stream().flatMap(s->s.missing.stream()).toList());
+        boolean incomplete=!missing.isEmpty()||scans.stream().anyMatch(s->s.limitations.stream().anyMatch(v->!v.equals("RETENTION_UNKNOWN")));
+        ResultStatus status=failure==ResultStatus.OUT_OF_RETENTION?failure:items.isEmpty()&&failure==ResultStatus.SOURCE_UNAVAILABLE?failure:incomplete?ResultStatus.PARTIAL:items.isEmpty()?ResultStatus.EMPTY:ResultStatus.SUCCESS;
+        return new LogResult(status,items,missing,warnings,rejected,scans.stream().map(AppScan::coverage).toList());
+    }
+    private static List<TimeWindow> merge(List<TimeWindow> values) {
+        var merged=new ArrayList<TimeWindow>();
+        for(var current:values.stream().sorted(Comparator.comparing(TimeWindow::startAt)).toList()) {
+            if(merged.isEmpty()||merged.getLast().endAt().isBefore(current.startAt()))merged.add(current);
+            else {var last=merged.removeLast();merged.add(new TimeWindow(last.startAt(),last.endAt().isAfter(current.endAt())?last.endAt():current.endAt()));}
         }
-        var sorted = items.stream().sorted(Comparator.comparing(LogLine::occurredAt).reversed()).toList();
-        return new LogResult(merged.isEmpty() ? (items.isEmpty() ? ResultStatus.EMPTY : ResultStatus.SUCCESS) : ResultStatus.PARTIAL, sorted, merged, warnings, rejected);
+        return List.copyOf(merged);
     }
     static Batch query(SourceHttpClient http, String app,String namespace, List<String> terms, TimeWindow window, int limit, String direction, long deadline) {
         return query(http,app,namespace,terms,window,limit,direction,deadline,()->{});

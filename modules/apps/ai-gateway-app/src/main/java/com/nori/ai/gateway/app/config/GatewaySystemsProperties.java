@@ -97,14 +97,17 @@ public record GatewaySystemsProperties(Map<String, SystemConfig> systems) {
         }
     }
     public record Tool(String id, String description, Map<String,Object> inputSchema, Map<String,Object> outputSchema,
-            List<String> requiredPermissions, Integer timeoutMs) {
+            List<String> requiredPermissions, Integer timeoutMs, Boolean authenticatedSelf) {
+        public Tool(String id,String description,Map<String,Object> inputSchema,Map<String,Object> outputSchema,List<String> requiredPermissions,Integer timeoutMs){this(id,description,inputSchema,outputSchema,requiredPermissions,timeoutMs,false);}
         public Tool {
+            authenticatedSelf=Boolean.TRUE.equals(authenticatedSelf);
             if (id == null || !id.matches("[A-Za-z0-9_.-]{1,128}")) throw invalid();
             text(description, 1024); requiredPermissions = permissions(requiredPermissions, false);
             timeoutMs = timeoutMs == null ? 10000 : timeoutMs;
             if (timeoutMs < 1 || timeoutMs > 10000 || inputSchema == null || outputSchema == null) throw invalid();
             var input = SchemaContracts.JSON.valueToTree(inputSchema); var output = SchemaContracts.JSON.valueToTree(outputSchema);
             SchemaContracts.validateSchema(input); SchemaContracts.validateSchema(output);
+            if(authenticatedSelf&&(!requiredPermissions.isEmpty()||!"object".equals(input.path("type").asString())||!input.path("properties").isObject()||!input.path("properties").isEmpty()||input.path("additionalProperties").asBoolean(true)))throw invalid();
             if (!input.isObject() || !output.isObject() || ("object".equals(input.path("type").asString())
                     && !input.path("additionalProperties").isBoolean()) || ("object".equals(input.path("type").asString())
                     && input.path("additionalProperties").asBoolean())) throw invalid();

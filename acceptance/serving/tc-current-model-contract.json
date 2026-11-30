@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "measurementType": "MODEL_CONTRACT",
+  "metadataKind": "OLLAMA_API",
+  "requestCount": 1,
+  "canonicalSource": {
+    "file": "../../config/ai-gateway.yaml",
+    "sha256": "cee414a78c12a997593995eb9a6a1a06b7bebac9a28de4aa07a4c053f913135e"
+  },
+  "generationProfile": "tc-chat-current",
+  "generationEndpoint": "generation-77",
+  "embeddingProfile": "tc-embedding-current",
+  "embeddingEndpoint": "embedding-77",
+  "assets": [
+    {
+      "file": "../../modules/adapter/ai-gateway-inference-adapter/src/main/resources/tokenizer/qwen3-4b-thinking-2507.tokenizer.json",
+      "sha256": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4"
+    },
+    {
+      "file": "../../config/model-profiles/tc-current-chat-template.json",
+      "sha256": "4448e5ce6f2b765f1a61e1cdfaabe821411dcf460552989f2dfc53d1a88d35c8"
+    },
+    {
+      "file": "../../config/model-profiles/tc-current-usage-cases.json",
+      "sha256": "951171acaa09c3bcd61388ecc2e65b8351f340b8a4ab285a7c863dd4ac41b1f4"
+    }
+  ],
+  "expectedServer": {
+    "servingIdentity": "http://192.168.0.77:11434",
+    "version": "0.40.13",
+    "model": "qwen3-vl:30b-a3b-instruct-q4_K_M",
+    "modelSha256": "9b053ed92b6a3f0b906f4808f1e37bf8bda3708b9ebf55744711772890357c0d",
+    "contextTokens": 8192,
+    "modelProfileRevision": "841714f318789a3f2890c855ad292040dc83a6d8b3a4c883401fa6cff7f0698e"
+  },
+  "expectedEmbeddingServer": {
+    "servingIdentity": "http://192.168.0.77:11434",
+    "version": "0.40.13",
+    "model": "bge-m3:latest",
+    "modelSha256": "7907646426070047a77226ac3e684fbbe8410524f7b4a74d02837e43f2146bab",
+    "contextTokens": 8192,
+    "modelProfileRevision": "c8456725586be31798530c6970d41d1add2eab5ec6ecb6886ad2eece7770da61"
+  }
+}

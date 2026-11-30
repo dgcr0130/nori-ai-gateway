@@ -176,6 +176,21 @@ val writeRuntimeClasspath by tasks.registering(WriteRuntimeClasspath::class) {
     outputFile.set(layout.buildDirectory.file("aigw/runtime-classpath.txt"))
 }
 tasks.named<Test>("test") {
+    // 실모델 opt-in과 고정 입력 변경을 UP-TO-DATE로 오인하지 않습니다. 결과 경로는 새 경로만 허용합니다.
+    inputs.property("stage4.liveOutput", providers.environmentVariable("AIGW_STAGE4_LIVE_OUT").orElse(""))
+    inputs.property("stage4.liveCases", providers.environmentVariable("AIGW_STAGE4_CASES").orElse(""))
+    inputs.property("stage4.liveOnly", providers.environmentVariable("AIGW_STAGE4_ONLY").orElse(""))
+    inputs.property("stage4.replay", providers.environmentVariable("AIGW_STAGE4_REPLAY").orElse(""))
+    inputs.property("stage4.rawCurrent", providers.environmentVariable("AIGW_STAGE4_RAW_CURRENT").orElse(""))
+    inputs.property("stage4.replayTypes", providers.environmentVariable("AIGW_STAGE4_REPLAY_TYPES").orElse(""))
+    inputs.property("stage5.output", providers.environmentVariable("AIGW_STAGE5_OUTPUT").orElse(""))
+    inputs.property("stage5.producers", providers.environmentVariable("AIGW_STAGE5_PRODUCERS").orElse(""))
+    providers.environmentVariable("AIGW_STAGE5_PRODUCERS").orNull?.let { inputs.dir(it) }
+    inputs.dir(rootProject.file("rag-documents/nori-tc/00.rag/user"))
+    providers.environmentVariable("AIGW_STAGE4_REPLAY").orNull?.let { inputs.dir(it) }
+    providers.environmentVariable("AIGW_STAGE4_CASES").orNull?.let { inputs.file(it) }
+    // 기본 CI에서는 opt-in 회차를 skipped leaf로 만들지 않고 수집 대상에서 제외합니다.
+    if (providers.environmentVariable("AIGW_STAGE4_LIVE_OUT").orNull.isNullOrBlank()) exclude("**/Stage4ActualResponseTest.class")
     dependsOn(writeRuntimeClasspath)
     dependsOn(":apps:ai-gateway-acceptance-cli:classes")
     inputs.file(writeRuntimeClasspath.flatMap { it.outputFile })

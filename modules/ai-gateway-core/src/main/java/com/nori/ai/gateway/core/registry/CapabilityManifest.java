@@ -36,4 +36,11 @@ public record CapabilityManifest(String toolId, String capabilityId, String cont
     }
     @Override public JsonNode inputSchema() { return inputSchema.deepCopy(); }
     @Override public JsonNode outputSchema() { return outputSchema.deepCopy(); }
+    /** 본인 신원은 검증 scope가 소유하며 선택 인자·쓰기 효과가 없는 명시적 본인 조회만 허용합니다. */
+    public boolean authenticatedSelfRead() {
+        return "AUTHENTICATED_SELF".equals(resourceScope)&&toolKind==ToolKind.BUSINESS&&riskLevel==RiskLevel.READ
+            &&sideEffects==SideEffects.NONE&&!requiresApproval&&requiredPermission.isEmpty()&&"READ".equals(requiredActorScope)
+            &&"object".equals(inputSchema.path("type").asString())&&inputSchema.path("properties").isObject()
+            &&inputSchema.path("properties").isEmpty()&&!inputSchema.path("additionalProperties").asBoolean(true);
+    }
 }

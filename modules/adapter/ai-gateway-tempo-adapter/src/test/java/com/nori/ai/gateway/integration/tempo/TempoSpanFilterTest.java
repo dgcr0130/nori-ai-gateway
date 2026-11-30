@@ -83,4 +83,14 @@ class TempoSpanFilterTest {
             assertThat(connector.getTrace(request("sources://TC/trace.search"), TRACE_ID).status()).isEqualTo(ResultStatus.SOURCE_UNAVAILABLE);
         }
     }
+    @Test void identifierLookupKeepsTheOriginalWindowAndNeverSearchesOtherTraces() throws Exception {
+        try(var stub=new ConnectorTestSupport()) {
+            var from=NOW.minusSeconds(1);var to=NOW;
+            stub.responder=req->new Response(200,"{\"batches\":["+batch("tc-gateway","선택",SourceHttpClient.nanos(from),SourceHttpClient.nanos(to))+","+batch("tc-gateway","범위밖",SourceHttpClient.nanos(to),SourceHttpClient.nanos(to.plusSeconds(1)))+"]}");
+            var connector=new TempoTraceConnector(stub.http("tempo"),access());
+            var result=connector.getTrace(request("sources://TC/trace.search"),TRACE_ID,new TimeWindow(from,to));
+            assertThat(result.traces().getFirst().spans()).extracting(TempoTraceConnector.Span::name).containsExactly("선택");
+            assertThat(stub.requests).hasSize(1);assertThat(stub.requests.getFirst().path()).isEqualTo("/api/traces/"+TRACE_ID);
+        }
+    }
 }

@@ -145,6 +145,7 @@ Reference 표에는 필수 표시가 없지만 서버는 아래 칸의 빈 값�
 원천: nori-tc-ui-backend/ui/adapter/tc-ui-db-adapter/src/main/java/com/nori/tc/ui/adapter/db/JpaModelDetailCommandPort.java @ 985d17c604dd ; PLC 필수 입력 L424~488
 원천: nori-tc-ui-front/src/features/model/components/modelDetailColumnDefs.tsx @ 2476db5c5093 ; PLC_ORDER_OPTIONS·순서 칸 판별 L65~81
 원천: nori-tc-ui-front/src/features/model/components/modelDetailColumnDefs.tsx @ 2476db5c5093 ; createPlcColumns 목록 선택 L562~645
+원천: nori-tc-ui-backend/ui/adapter/tc-ui-db-adapter/src/main/java/com/nori/tc/ui/adapter/db/PlcRegisterOrder.java @ e30c1c936239 ; Save 입력 정규화·거부 L14~26
 ```
 
 체크아웃한 PLC 모델의 다음 셀은 목록에서 고른다. 목록의 「—」는 값을 비우지만 필수 칸을 비우면 저장이 거부된다.
@@ -156,6 +157,17 @@ Reference 표에는 필수 표시가 없지만 서버는 아래 칸의 빈 값�
 | PLC Register의 Data Type | BOOL·SINT8·USINT8·INT16·UINT16·INT32·UINT32·INT64·UINT64·FLOAT32·FLOAT64·BCD16·BCD32·BCD64·STRING·BYTES |
 | PLC Register의 BCD Signed | true·false |
 | Byte Order·Word Order | BIG_ENDIAN·LITTLE_ENDIAN |
+
+## PLC 순서값의 Save 입력 검사
+```rag-meta
+확인일: 2026-11-26
+원천: nori-tc-ui-backend/ui/adapter/tc-ui-db-adapter/src/main/java/com/nori/tc/ui/adapter/db/PlcRegisterOrder.java @ e30c1c936239 ; Save 입력 정규화·거부 L14~26
+원천: nori-tc-ui-backend/ui/adapter/tc-ui-db-adapter/src/main/java/com/nori/tc/ui/adapter/db/JpaModelDetailCommandPort.java @ e30c1c936239 ; 순서값 저장 L490~498
+```
+
+Byte Order·Word Order는 표의 「Save」 요청에서 앞뒤 공백을 제거하고 대문자 코드로 정규화한다. 빈 값은 null로 저장하며 목록 밖 값은 행·필드 정보와 함께 거부한다. 기존 목록 밖 값이 보이면 허용값을 골라 저장한다.
+
+이 설명은 표 저장의 입력 검사이며, 「Check In」의 기존 내용 복제와는 구별한다.
 
 ## Dcop Itemes에서 수집 항목 정의하기
 ```rag-meta

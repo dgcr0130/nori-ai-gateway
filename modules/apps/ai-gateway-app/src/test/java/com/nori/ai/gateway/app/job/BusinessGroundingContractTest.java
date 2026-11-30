@@ -25,6 +25,37 @@ import static org.mockito.Mockito.*;
 
 /** 실제 업무 근거 수집부터 충분성·재확인·종결 상태까지 연결하며 작성기만 대역을 씁니다. */
 class BusinessGroundingContractTest {
+    @Test void requirementLimitsReachComposerTerminalAssistantAndOriginalCitationSnapshot() throws Exception {
+        var f=fixture("snapshot",ResultStatus.SUCCESS,true,List.of("CLN_001"),Map.of("eqp","CLN_001"),2);
+        var read=new com.nori.ai.gateway.core.llm.ClassificationIntent("read","등록정보",List.of("tc.eqp.getOperationalSnapshot"),true,com.nori.ai.gateway.core.llm.ClassificationIntent.PeriodRequirement.NONE,TaskType.LIVE_QUERY,false,false,null);
+        var document=new com.nori.ai.gateway.core.llm.ClassificationIntent("document","문서",List.of(),false,com.nori.ai.gateway.core.llm.ClassificationIntent.PeriodRequirement.NONE,TaskType.KNOWLEDGE_QUERY,true,false,null);
+        var requirements=new EvidenceCoverageEvaluator().plan("CLN_001 연결상태와 모델 사용법",
+            List.of(new com.nori.ai.gateway.core.llm.Classification.Need("read","CLN_001","CLN_001 연결상태"),new com.nori.ai.gateway.core.llm.Classification.Need("document",null,"모델 사용법")),List.of(read,document),f.plan().toolPlan().plan());
+        // 문서 검색은 실행 대역의 미실행 상태이며 실제 네트워크나 새 capability를 추가하지 않습니다.
+        var plan=new WorkflowExecutionPlan(f.plan().definition(),f.plan().toolPlan(),f.plan().steps(),f.plan().documents(),requirements);
+        var prepared=f.grounding().prepare(f.job(),plan,f.outcome(),new ToolCallBudget());
+        var unit=prepared.selected().units().getFirst();
+        var answer=new GroundedAnswer("ANSWER","CLN_001 OFFLINE[1]",List.of(new GroundedAnswer.Citation(1,null,"SYSTEM",unit.location(),"연결상태")),List.of(new GroundedAnswer.Sentence("CLN_001 OFFLINE",List.of(1))));
+        var composer=mock(ComposerService.class);when(composer.groundedQuestionFits(any())).thenReturn(true);when(composer.configurationSha256()).thenReturn("a".repeat(64));
+        when(composer.compose(any(),any())).thenReturn(new ComposerService.Result(ComposerOutcome.COMPOSED,Optional.of(answer.text()),1,0,0,List.of(),Optional.of(answer)));
+        var builder=mock(WorkflowPlanBuilder.class);when(builder.definition(any())).thenReturn(plan.definition());when(builder.build(any(),any(),any(),any())).thenReturn(plan);
+        var executor=mock(com.nori.ai.gateway.core.workflow.WorkflowExecutor.class);when(executor.run(any(),any(),any(),any())).thenReturn(f.outcome());
+        var adapter=new WorkflowExecutionAdapter(f.registry(),builder,executor,mock(WorkflowResourceResolverFactory.class),new TimeWindowResolver(),mock(MessageRepository.class),new ExpiryCheckpoint(),new ContentSanitizer(),new TerminalOutcomeAssembler(),new ConversationSummaryBuilder(),new EvidenceAssembler(),mock(AuditRecorder.class),Optional.of(composer),new LogSummarizer(),Optional.empty(),Optional.of(f.grounding()));
+        var terminal=adapter.execute(f.job());
+        assertThat(terminal.jobStatus()).isEqualTo(JobStatus.SUCCEEDED);assertThat(terminal.resultStatus()).isEqualTo(ResultStatus.SUCCESS);
+        var payload=SchemaContracts.JSON.valueToTree(terminal.resultPayload());
+        assertThat(payload.path("coverage")).hasSize(2);assertThat(payload.path("coverage").toString()).contains("DOCUMENT_NOT_SELECTED","MISSING_RANGES");
+        assertThat(payload.path("answer").path("text").asString()).isEqualTo(answer.text());assertThat(payload.path("answer").path("kind").asString()).isEqualTo("ANSWER");
+        assertThat(payload.path("toolSummary").get(0).path("warnings").toString()).contains("RETENTION_UNVERIFIED");
+        assertThat(payload.path("toolSummary").get(0).path("retentionMeta").path("missingRanges")).isNotEmpty();
+        var captured=org.mockito.ArgumentCaptor.forClass(ComposerService.Input.class);verify(composer).compose(any(),captured.capture());
+        assertThat(captured.getValue().coverage()).hasSize(2);assertThat(captured.getValue().coverage().getFirst().missingItems()).contains("MISSING_RANGES");
+        var commit=terminal.commitData().orElseThrow();assertThat(commit.assistantMessage().orElseThrow().contentMasked()).isEqualTo(payload.path("answer").path("text").asString());
+        assertThat(payload.path("answer").path("citations").get(0).path("number").asInt()).isEqualTo(1);
+        String id=UUID.nameUUIDFromBytes((f.job().jobId()+":selected:1").getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
+        assertThat(payload.path("answer").path("citations").get(0).path("evidenceId").asString()).isEqualTo(id);
+        assertThat(commit.snapshot().orElseThrow().evidence()).hasSize(prepared.selected().units().size());
+    }
     static final Instant NOW=Instant.parse("2026-11-24T05:33:12Z");
     static final String DLQ_QUESTION="설비 CLN_001의 DLQ 데드레터 큐 목록을 조회해 실패 메시지와 오류 내역을 알려 주세요.";
     static final String MODEL_QUESTION="tc.model.read 도구를 사용하여 eqp=CLN_001에 연결된 모델과 메시지 정의를 읽어 주세요.";

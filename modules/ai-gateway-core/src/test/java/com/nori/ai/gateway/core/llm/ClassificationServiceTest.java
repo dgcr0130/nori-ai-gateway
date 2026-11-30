@@ -14,6 +14,17 @@ import static com.nori.ai.gateway.core.llm.IntentTestFixtures.*;
 import static org.assertj.core.api.Assertions.*;
 
 class ClassificationServiceTest {
+    @Test void requestSpanIsBoundToTheCurrentQuestionAndLegacyResponseStillReads() {
+        for(String span:List.of("모델 생성","다른 질문의 문구")) {
+            var wire=(ObjectNode)SchemaContracts.parse(IntentTestFixtures.wire("document",null));
+            ((ObjectNode)wire.path("needs").get(0)).put("request",span);
+            var result=service(new ScriptedClient(reply(wire.toString()))).classify(request("모델 생성/edit/배포"));
+            if(span.equals("모델 생성"))assertThat(result).isInstanceOfSatisfying(ClassificationService.Classified.class,
+                value->assertThat(value.classification().needs().getFirst().request()).isEqualTo(span));
+            else assertThat(result).isInstanceOf(ClassificationService.Rejected.class);
+        }
+        assertThat(service(new ScriptedClient(reply(IntentTestFixtures.wire("document",null)))).classify(request("모델 사용법"))).isInstanceOf(ClassificationService.Classified.class);
+    }
     static RegistryView view(){return registry().view(SCOPE);}
     static ObjectNode wire(){return (ObjectNode)SchemaContracts.parse(IntentTestFixtures.wire("document",null));}
     static ClassificationService.Request request(String question){return request(question,Map.of("context",Map.of("timezone","UTC","referenceTime",NOW.toString())));}

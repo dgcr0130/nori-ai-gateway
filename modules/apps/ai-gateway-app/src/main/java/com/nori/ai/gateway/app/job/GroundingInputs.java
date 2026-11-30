@@ -44,13 +44,14 @@ public final class GroundingInputs implements WorkflowGrounding.Inputs {
         var units=new ArrayList<EvidenceUnit>();var invalid=new HashSet<String>();var system=systems.systems().get(job.scope().boundSystem().name());
         var businessTargets=new LinkedHashSet<String>();boolean hasBusinessTargets=true;
         var codeTargets=new LinkedHashSet<String>();
+        var incidents=IncidentInvestigation.requested(job)?IncidentInvestigation.observations(outcome.stages(),new LogSummarizer()):List.<IncidentInvestigation.Observation>of();
         for(var stage:outcome.stages()) {
             var manifest=registry.find(job.scope(),stage.result().capabilityId()).orElse(null);
             if(manifest==null||manifest.toolKind()==ToolKind.KNOWLEDGE||!stage.observed())continue;
-            var step=plan.toolPlan().plan().stream().filter(value->value.stepId().equals(stage.stepId())&&value.capabilityId().equals(manifest.capabilityId())).findFirst().orElse(null);
+            var step=plan.toolPlan().plan().stream().filter(value->value.stepId().equals(stage.stepId())&&value.capabilityId().equals(manifest.capabilityId())).findFirst().orElse(stage.request());
             if(manifest.toolKind()==ToolKind.BUSINESS) {
                 // 관측된 업무 단계만 결속하며 대상 없는 조회를 질문이나 분류 값으로 채우지 않습니다.
-                if(step==null||step.resources().isEmpty())hasBusinessTargets=false;
+                if(step==null||step.resources().isEmpty()){if(!manifest.authenticatedSelfRead())hasBusinessTargets=false;}
                 else step.resources().forEach(resource->businessTargets.add(resource.ref()));
             }
             if(manifest.toolKind()==ToolKind.GIT&&step!=null&&step.arguments()!=null) {
@@ -64,7 +65,7 @@ public final class GroundingInputs implements WorkflowGrounding.Inputs {
                     if(block.content()==null||!block.content().path("items").isArray())throw invalid();
                     for(var item:block.content().get("items"))rows.add(item);
                 }
-                if(manifest.toolKind()==ToolKind.BUSINESS&&rows.isEmpty()) {
+                if(rows.isEmpty()&&(manifest.toolKind()==ToolKind.BUSINESS||stage.result().metadata()!=null&&!stage.result().metadata().sourceCoverage().isEmpty())) {
                     if(step==null)throw invalid();
                     local.add(resultSummary(stage,manifest,step));
                 }
@@ -90,13 +91,18 @@ public final class GroundingInputs implements WorkflowGrounding.Inputs {
                         String app=string(row,"app",false),namespace=namespace(row,system,app,false),at=string(row,"occurredAt",false);if(!at.endsWith("Z"))throw invalid();Instant.parse(at);
                         var location=SchemaContracts.JSON.createObjectNode().put("app",app).put("namespace",namespace).put("occurredAt",at);
                         var permissions=system.apps().stream().filter(a->a.name().equals(app)&&a.namespace().equals(namespace)).findFirst().orElseThrow(GroundingInputs::invalid).requiredPermissions();
-                        local.add(unit(stage,"LOG",location,string(row,"text",true),permissions));
+                        String text=string(row,"text",true);
+                        // 같은 행을 재조회한 결과는 횟수를 늘리거나 선택 예산을 다시 차지하지 않습니다.
+                        if(stage.incident()!=null&&incidents.stream().anyMatch(e->!e.sourceStep().equals(stage.stepId())&&e.app().equals(app)&&e.namespace().equals(namespace)&&e.occurredAt().equals(at)&&e.text().equals(text)))continue;
+                        local.add(unit(stage,"LOG",location,text,permissions));
                     } else if(manifest.toolKind()==ToolKind.GIT) {
                         var location=SchemaContracts.JSON.createObjectNode();for(String field:List.of("sourceRepo","path","ref"))location.put(field,string(row,field,false));
                         var body=SchemaContracts.JSON.createObjectNode().put("text",WorkflowContent.text(string(row,"text",true),sanitizer));
-                        for(String field:List.of("codeRefKind","deployedSourceCommit","missingEvidence","traceId","spanId","service","serviceVersion"))if(row.has(field)) {
+                        for(String field:List.of("codeRefKind","deployedSourceCommit","missingEvidence","traceId","spanId","service","namespace","serviceVersion","requestedRef","resolvedCommit","startLine","endLine","startCodepoint","endCodepoint","nextCodepoint","truncated","remainingContext","readKind","deploymentBinding"))if(row.has(field)) {
                             var value=row.get(field);
-                            if(field.equals("missingEvidence")){if(!value.isArray())throw invalid();for(var item:value)if(!item.isString())throw invalid();}
+                            if(Set.of("missingEvidence","remainingContext","deploymentBinding").contains(field)){if(!value.isArray())throw invalid();for(var item:value)if(!item.isString())throw invalid();}
+                            else if(Set.of("startLine","endLine","startCodepoint","endCodepoint","nextCodepoint").contains(field)){if(!value.isIntegralNumber())throw invalid();}
+                            else if(field.equals("truncated")){if(!value.isBoolean())throw invalid();}
                             else {string(row,field,field.equals("serviceVersion"));if(field.equals("codeRefKind")&&!Set.of("DEPLOYED_SOURCE_COMMIT","CURRENT_APPROVED_REF").contains(value.asString()))throw invalid();}
                             body.set(field,value);
                         }
@@ -126,7 +132,29 @@ public final class GroundingInputs implements WorkflowGrounding.Inputs {
                     }
                 }
                 if(!local.stream().allMatch(u->job.scope().perm().containsAll(u.permissions())))throw invalid();
-                local.sort(GroundingInputs::compare);units.addAll(local);
+                var bound=new ArrayList<EvidenceUnit>();
+                for(var unit:local) {
+                    var originalUnit=unit;
+                    var event=stage.incident();boolean primary=false;
+                    if(unit.sourceType().equals("LOG")) {
+                        var observed=incidents.stream().filter(e->e.sourceStep().equals(stage.stepId())&&e.app().equals(originalUnit.location().path("app").asString())&&e.namespace().equals(originalUnit.location().path("namespace").asString())&&e.occurredAt().equals(originalUnit.location().path("occurredAt").asString())&&WorkflowContent.text(e.text(),sanitizer).equals(originalUnit.body())).findFirst();
+                        if(observed.isPresent()){event=observed.get();primary=true;}
+                    }
+                    if(event!=null) {
+                        var location=(ObjectNode)unit.location().deepCopy();location.put("incidentId",event.id()).put("ownerSystem",event.ownerSystem()).put("originStep",stage.incident()==null?event.sourceStep():stage.incident().sourceStep());
+                        var values=SchemaContracts.JSON.createObjectNode().put("incidentId",event.id()).put("incidentRole",primary?"PRIMARY":"RELATED");
+                        if(primary) {
+                            values.put("classification",event.classification()).put("observedRows",event.observedRows()).set("identifiers",SchemaContracts.JSON.valueToTree(event.identifiers()));
+                            values.set("timeWindow",event.window());
+                            values.set("followUps",SchemaContracts.JSON.valueToTree(IncidentInvestigation.related(event,outcome.stages()).stream().map(s->Map.of("stepId",s.stepId(),"capabilityId",s.result().capabilityId(),"status",s.result().status(),"count",s.count())).toList()));
+                            var eventId=event.id();values.set("termination",SchemaContracts.JSON.valueToTree(outcome.trace().stream().filter(t->t.stepId().startsWith(eventId)).map(WorkflowOutcome.Trace::outcome).distinct().toList()));
+                        }
+                        unit=new EvidenceUnit(unit.sourceType(),unit.parentKey(),location,unit.header(),unit.body(),unit.permissions(),unit.status(),unit.observedAt(),unit.missingFields(),unit.retentionMeta(),unit.warnings(),unit.childLocations(),WorkflowContent.mask(values,sanitizer),unit.stepId());
+                    }
+                    var next=unit;if(primary&&bound.stream().anyMatch(u->u.location().path("incidentId").equals(next.location().path("incidentId"))))continue;
+                    bound.add(unit);
+                }
+                bound.sort(GroundingInputs::compare);units.addAll(bound);
             }catch(IllegalArgumentException|java.time.DateTimeException malformed){com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(GroundingInputs.class.getName()),"GROUNDING_INPUTS_FAILED",malformed);invalid.add(stage.stepId());}
         }
         body(System.getLogger(getClass().getName()),INFO,"GROUNDING_INPUT",SchemaContracts.JSON.writeValueAsString(units),"jobId",job.jobId(),"invalidSteps",invalid);
@@ -147,9 +175,11 @@ public final class GroundingInputs implements WorkflowGrounding.Inputs {
     }
     private EvidenceUnit unit(WorkflowOutcome.Stage stage,String type,JsonNode location,String body,List<String> permissions) {
         var result=stage.result();var retention=SchemaContracts.JSON.createObjectNode();
+        retention.put("truncated",result.metadata()!=null&&result.metadata().truncated());
         retention.set("missingRanges",SchemaContracts.JSON.valueToTree(result.metadata()==null?List.of():result.metadata().missingRanges()));
         retention.set("unverifiedRanges",SchemaContracts.JSON.valueToTree(result.metadata()==null?List.of():result.metadata().unverifiedRanges()));
-        return new EvidenceUnit(type,null,location,canonical(location),Set.of("TRACE","GIT").contains(type)?body:WorkflowContent.text(body,sanitizer),permissions,result.status().name(),result.observedAt().toString(),result.missingFields(),retention,result.warnings().stream().map(Enum::name).toList(),List.of());
+        if(result.metadata()!=null&&!result.metadata().sourceCoverage().isEmpty())retention.set("sourceCoverage",SchemaContracts.JSON.valueToTree(result.metadata().sourceCoverage()));
+        return new EvidenceUnit(type,null,location,canonical(location),Set.of("TRACE","GIT").contains(type)?body:WorkflowContent.text(body,sanitizer),permissions,result.status().name(),result.observedAt().toString(),result.missingFields(),retention,result.warnings().stream().map(Enum::name).toList(),List.of()).withStepId(stage.stepId());
     }
     private static String namespace(JsonNode row,GatewaySystemsProperties.SystemConfig system,String name,boolean trace) {
         var configured=trace?system.traces().stream().filter(t->t.service().equals(name)).map(GatewaySystemsProperties.Trace::namespace).distinct().toList():system.apps().stream().filter(a->a.name().equals(name)).map(GatewaySystemsProperties.App::namespace).distinct().toList();

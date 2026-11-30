@@ -36,12 +36,15 @@ class MultiRepositoryDeploymentTest {
         when(value.commitSha()).thenReturn(commit);when(value.reason()).thenReturn(reason);when(value.status()).thenReturn(reason==GitLabPipelineLineageReader.Reason.VERIFIED?GitLabPipelineLineageReader.Status.VERIFIED:GitLabPipelineLineageReader.Status.UNKNOWN);return value;
     }
     ToolResultEnvelope execute(GitLabPipelineLineageReader.Reason commonReason,boolean single) {
+        return execute(commonReason,single,false);
+    }
+    ToolResultEnvelope execute(GitLabPipelineLineageReader.Reason commonReason,boolean single,boolean scoped) {
         var active=single?entries.subList(0,1):entries;
         when(reader.siblingCommits(any(),any(),eq(764L))).thenAnswer(invocation->{
             GitLabSourcePolicy.LineageEntry entry=invocation.getArgument(1);resolutions.add(entry.sourceRepo());
             return entry.sourceRepo().equals("nori-tc-gateway")?lineage(entry.sourceRepo(),GATEWAY,GitLabPipelineLineageReader.Reason.VERIFIED):lineage(entry.sourceRepo(),commonReason==GitLabPipelineLineageReader.Reason.VERIFIED?COMMON:null,commonReason);
         });
-        when(connector.searchCode(any(),eq("EquipmentContextRegistry"),any(),anyString(),any())).thenAnswer(invocation->{
+        when(connector.searchWithContext(any(),eq("EquipmentContextRegistry"),any(),anyString(),any())).thenAnswer(invocation->{
             GitLabCodeConnector.CodeScope range=invocation.getArgument(2);String ref=invocation.getArgument(3);reads.add(range.sourceRepo()+"@"+ref);
             Optional<GitLabPipelineLineageReader.Lineage> proof=invocation.getArgument(4);
             assertThat(proof.isPresent()).isEqualTo(!ref.equals("main"));if(proof.isPresent())assertThat(proof.get().sourceRepo()).isEqualTo(range.sourceRepo());
@@ -54,10 +57,13 @@ class MultiRepositoryDeploymentTest {
             provider(DirectSourceToolExecutor.GitExecutionScopes.class,new DirectSourceToolExecutor.GitExecutionScopes(repositories,active)),Clock.fixed(NOW,ZoneOffset.UTC),new LokiProperties(),new DeploymentEvidenceResolver(provider(GitLabPipelineLineageReader.class,reader)),Optional.empty(),new GatewaySystemsProperties(Map.of("TC",config)));
         var manifest=ConfiguredTool.create(OwnerSystem.TC,"git.searchCode","코드 조회",ToolKind.GIT,SchemaContracts.parse("{\"type\":\"object\"}"),SchemaContracts.parse("{\"type\":\"object\"}"),List.of("AI_CODE_READ"),10000);
         var resolver=mock(WorkflowResourceResolver.class);when(resolver.delegatedCall()).thenReturn(new DelegatedCall("actor","d".repeat(22)));
-        var trace=SchemaContracts.JSON.valueToTree(Map.of("items",List.of(Map.of("traceId","trace","spans",List.of(Map.of("service","tc-gateway","serviceVersion","764","spanId","span"))))));
+        var spans=new ArrayList<Map<String,String>>();spans.add(Map.of("service","tc-gateway","serviceVersion","764","spanId","span","namespace","tc"));
+        if(scoped)spans.add(Map.of("service","unrelated","serviceVersion","999","spanId","other","namespace","foreign"));
+        var trace=SchemaContracts.JSON.valueToTree(Map.of("items",List.of(Map.of("traceId","trace","spans",spans))));
         var binding=new StepBinding(OwnerSystem.TC,new OwnedReference(OwnerSystem.TC,"data://TC/traces"),trace);
         var bound=new ExecutionContext.BoundInputs(mock(StepAttempt.class),Map.of("trace",binding));
-        return executor.execute(new PlanStep("code","git.searchCode",List.of(),List.of(),SchemaContracts.JSON.createObjectNode().put("q","EquipmentContextRegistry")),manifest,scope,new ExecutionContext(resolver,t->{},Optional.of(bound)));
+        var arguments=SchemaContracts.JSON.createObjectNode().put("q","EquipmentContextRegistry");if(scoped)arguments.put("service","tc-gateway").put("namespace","tc");
+        return executor.execute(new PlanStep("code","git.searchCode",List.of(),List.of(),arguments),manifest,scope,new ExecutionContext(resolver,t->{},Optional.of(bound)));
     }
     List<String> deployments(ToolResultEnvelope result){return result.evidence().stream().filter(e->e.deploymentRef()!=null).map(e->e.deploymentRef().ref()).toList();}
     @Test void everyServiceEntryIsReadInConfigurationOrderAndEachRepositoryUsesItsOwnCommit() {
@@ -65,7 +71,7 @@ class MultiRepositoryDeploymentTest {
         assertThat(resolutions).containsExactly("nori-tc-gateway","nori-tc-common");assertThat(result.status()).isEqualTo(ResultStatus.SUCCESS);
         assertThat(reads).containsExactly("nori-tc-gateway@"+GATEWAY,"nori-tc-common@"+COMMON);
         assertThat(deployments(result)).containsExactly("deployment://TC/pipelines/764/repos/nori-tc-gateway/commits/"+GATEWAY,"deployment://TC/pipelines/764/repos/nori-tc-common/commits/"+COMMON);
-        assertThat(result.blocks().getFirst().content().path("items")).allSatisfy(row->{assertThat(row.path("codeRefKind").asString()).isEqualTo("DEPLOYED_SOURCE_COMMIT");assertThat(row.path("missingEvidence")).isEqualTo(SchemaContracts.JSON.valueToTree(List.of("plugin JAR digest","effectiveConfig")));});
+        assertThat(result.blocks().getFirst().content().path("items")).allSatisfy(row->{assertThat(row.path("codeRefKind").asString()).isEqualTo("DEPLOYED_SOURCE_COMMIT");assertThat(row.path("missingEvidence")).isEqualTo(SchemaContracts.JSON.valueToTree(List.of("plugin JAR digest","effectiveConfig","all callers","runtime cause")));});
     }
     @Test void unknownCommonLineageFallsBackOnlyThatRepositoryToApprovedMain() {
         var result=execute(GitLabPipelineLineageReader.Reason.SIBLING_COMMIT_AMBIGUOUS,false);
@@ -73,9 +79,15 @@ class MultiRepositoryDeploymentTest {
         assertThat(deployments(result)).containsExactly("deployment://TC/pipelines/764/repos/nori-tc-gateway/commits/"+GATEWAY);
         var rows=result.blocks().getFirst().content().path("items");assertThat(rows.get(0).path("codeRefKind").asString()).isEqualTo("DEPLOYED_SOURCE_COMMIT");
         assertThat(rows.get(1).path("codeRefKind").asString()).isEqualTo("CURRENT_APPROVED_REF");assertThat(rows.get(1).path("deployedSourceCommit").asString()).isEqualTo("UNKNOWN");
-        assertThat(rows.get(1).path("missingEvidence")).isEqualTo(SchemaContracts.JSON.valueToTree(List.of("deployed source commit","plugin JAR digest","effectiveConfig")));
+        assertThat(rows.get(1).path("missingEvidence")).isEqualTo(SchemaContracts.JSON.valueToTree(List.of("deployed source commit","plugin JAR digest","effectiveConfig","all callers","runtime cause")));
     }
     @Test void deniedLineageDoesNotBecomeUnknownOrStartApprovedRefFallback() {var result=execute(GitLabPipelineLineageReader.Reason.DENIED,false);assertThat(result.status()).isEqualTo(ResultStatus.DENIED);assertThat(reads).isEmpty();assertThat(deployments(result)).isEmpty();}
-    @Test void unavailableLineageDoesNotBecomeUnknownOrStartApprovedRefFallback() {var result=execute(GitLabPipelineLineageReader.Reason.SOURCE_UNAVAILABLE,false);assertThat(result.status()).isEqualTo(ResultStatus.SOURCE_UNAVAILABLE);assertThat(reads).isEmpty();assertThat(deployments(result)).isEmpty();}
+    @Test void unavailableLineageDoesNotBecomeUnknownOrStartApprovedRefFallback() {var result=execute(GitLabPipelineLineageReader.Reason.SOURCE_UNAVAILABLE,false);assertThat(result.status()).isEqualTo(ResultStatus.PARTIAL);assertThat(reads).containsExactly("nori-tc-gateway@"+GATEWAY);assertThat(deployments(result)).hasSize(1);assertThat(result.missingFields()).contains("nori-tc-common:DEPLOYMENT_SOURCE_UNAVAILABLE");}
     @Test void singleEntryBehaviorKeepsItsDeployedCommitAndEvidence() {var result=execute(GitLabPipelineLineageReader.Reason.VERIFIED,true);assertThat(result.status()).isEqualTo(ResultStatus.SUCCESS);assertThat(reads).containsExactly("nori-tc-gateway@"+GATEWAY);assertThat(deployments(result)).hasSize(1);}
+    @Test void scopedFollowupKeepsMappedCommonRepositorySeparateAndExcludesAnUnrelatedAncestor() {
+        var result=execute(GitLabPipelineLineageReader.Reason.SIBLING_COMMIT_AMBIGUOUS,false,true);
+        assertThat(reads).containsExactly("nori-tc-gateway@"+GATEWAY,"nori-tc-common@main");
+        assertThat(result.blocks().getFirst().content().path("items")).allSatisfy(row->{assertThat(row.path("service").asString()).isEqualTo("tc-gateway");assertThat(row.path("serviceVersion").asString()).isEqualTo("764");assertThat(row.path("namespace").asString()).isEqualTo("tc");});
+        assertThat(deployments(result)).containsExactly("deployment://TC/pipelines/764/repos/nori-tc-gateway/commits/"+GATEWAY);
+    }
 }

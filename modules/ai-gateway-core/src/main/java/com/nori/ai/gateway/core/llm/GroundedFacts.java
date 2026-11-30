@@ -37,16 +37,23 @@ public final class GroundedFacts {
         return UTC.matcher(value).matches()?line.substring(0,separator+2)+kstText(value):line;
     }
     public static String data(String question,List<EvidenceUnit> units,Optional<ClassificationService.HistoryPair> history) {
+        return data(question,units,history,List.of());
+    }
+    public static String data(String question,List<EvidenceUnit> units,Optional<ClassificationService.HistoryPair> history,List<ComposerService.CoverageDigest> coverage) {
         var user=SchemaContracts.JSON.createObjectNode().put("question",question);var facts=user.putArray("facts");
         for(int i=0;i<units.size();i++) {
             var unit=units.get(i);var fact=facts.addObject().put("id","e"+(i+1)).put("sourceType",unit.sourceType()).put("status",unit.status()).put("observedAt",kst(unit.observedAt()));
             fact.set("missingFields",SchemaContracts.JSON.valueToTree(unit.missingFields()));
+            fact.set("warnings",SchemaContracts.JSON.valueToTree(unit.warnings()));
+            fact.set("retentionMeta",unit.retentionMeta());
+            if(unit.stepId()!=null)fact.put("stepId",unit.stepId());
             if(unit.sourceType().equals("DOCUMENT"))fact.put("header",unit.header());
             // 코드 검색 조각에는 소유 클래스 선언이 빠지는 일이 많아 파일 경로가 없으면 주석·역할의 주인을 알 수 없습니다.
             if(unit.sourceType().equals("GIT")){fact.put("sourceRepo",unit.location().path("sourceRepo").asString());fact.put("path",unit.location().path("path").asString());}
             fact.put("text",kstText(unit.body()));
         }
         history.ifPresent(pair->user.set("history",SchemaContracts.JSON.valueToTree(List.of(pair))));
+        if(!coverage.isEmpty())user.set("coverage",SchemaContracts.JSON.valueToTree(coverage));
         return EvidenceJson.write(user);
     }
     public static List<ChatMessage> messages(String owner,String data) {

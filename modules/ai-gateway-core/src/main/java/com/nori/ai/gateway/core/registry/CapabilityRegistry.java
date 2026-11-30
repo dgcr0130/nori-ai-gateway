@@ -38,7 +38,7 @@ public final class CapabilityRegistry {
     public RegistryView view(VerifiedSystemScope scope) {
         return new RegistryView(scope.boundSystem(), manifests.values().stream().filter(m -> java.util.Objects.equals(m.ownerSystem(),scope.boundSystem())
             && m.availability() == Availability.IMPLEMENTED && phaseActive(m.implementationPhase())
-            && !m.requiredPermission().isEmpty() && scope.perm().containsAll(m.requiredPermission())
+            && (m.authenticatedSelfRead()||!m.requiredPermission().isEmpty()) && scope.perm().containsAll(m.requiredPermission())
             && m.requiredActorScope().equals("READ")).toList());
     }
 }

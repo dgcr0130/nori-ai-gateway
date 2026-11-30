@@ -73,6 +73,7 @@ public final class PlanValidator {
                 return reject(trace, 7, RejectReason.PLAN_INVALID, List.of());
             CapabilityManifest tool = tools.get(step);
             if (tool != null) {
+                if(tool.authenticatedSelfRead()&&!step.resources().isEmpty())return reject(trace,7,RejectReason.PLAN_INVALID,List.of("resources"));
                 cost += tool.cost();
                 if (cost > maxCost || ResourceInputs.bound(step, tool).size() > tool.maxResourcesPerCall()) return reject(trace, 7, RejectReason.PLAN_INVALID, List.of());
                 var failure = inputs.validate(tool, step.arguments(), resolver == null ? null : resolver.timezone(scope));
@@ -110,7 +111,7 @@ public final class PlanValidator {
         return current != null && current.sessionValid() && java.util.Objects.equals(current.ownerSystem(),scope.boundSystem())
             && tool.sourceAllowlistRef().equals(current.sourceAllowlistRef()) && scope.actorRef().equals(current.actorRef())
             && scope.pdg().equals(current.permissionDigest()) && current.actorScopes().contains(tool.requiredActorScope())
-            && !tool.requiredPermission().isEmpty() && scope.perm().containsAll(tool.requiredPermission()) && current.permissions().containsAll(tool.requiredPermission());
+            && (tool.authenticatedSelfRead()||!tool.requiredPermission().isEmpty()) && scope.perm().containsAll(tool.requiredPermission()) && current.permissions().containsAll(tool.requiredPermission());
     }
     public sealed interface Preparation permits Prepared, Rejected, ReadRejected {}
     public record Rejected(ValidationOutcome outcome) implements Preparation {}

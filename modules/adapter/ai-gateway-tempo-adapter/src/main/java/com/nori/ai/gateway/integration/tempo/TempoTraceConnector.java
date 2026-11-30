@@ -49,16 +49,20 @@ public final class TempoTraceConnector {
         catch (RuntimeException failure) {com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(TempoTraceConnector.class.getName()),"TEMPO_TRACE_CONNECTOR_FAILED",failure); return result(ResultStatus.SOURCE_UNAVAILABLE, List.of()); }
     }
     public TraceResult getTrace(SourceReadAccess.Request request,String traceId) {
-        try{return getTraceGuarded(request,traceId);}
+        return getTrace(request,traceId,null);
+    }
+    /** 식별자 조회도 원래 질문의 반개구간 밖 span을 가져오지 않습니다. */
+    public TraceResult getTrace(SourceReadAccess.Request request,String traceId,TimeWindow window) {
+        try{return getTraceGuarded(request,traceId,Optional.ofNullable(window));}
         catch(SourceReadAccess.GuardStopped stopped){com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(TempoTraceConnector.class.getName()),"TEMPO_TRACE_CONNECTOR_FAILED",stopped);throw stopped.rethrow();}
         catch(SourceReadAccess.Rejected rejected){com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(TempoTraceConnector.class.getName()),"TEMPO_TRACE_CONNECTOR_FAILED",rejected);return result(rejected.status(),List.of());}
     }
-    private TraceResult getTraceGuarded(SourceReadAccess.Request request, String traceId) {
+    private TraceResult getTraceGuarded(SourceReadAccess.Request request, String traceId,Optional<TimeWindow> window) {
         if (request.locations().traces().isEmpty() || !validTraceId(traceId)) return result(ResultStatus.DENIED, List.of());
         ResultStatus authorized = access.check(request, request.sourceAllowlistRef());
         if (authorized != ResultStatus.SUCCESS) return result(authorized, List.of());
         try {
-            Trace trace = load(request,traceId, http.deadline(Duration.ofSeconds(30)), Optional.empty());
+            Trace trace = load(request,traceId, http.deadline(Duration.ofSeconds(30)), window);
             return result(trace.spans().isEmpty() ? ResultStatus.EMPTY : ResultStatus.SUCCESS, trace.spans().isEmpty() ? List.of() : List.of(trace));
         } catch(SourceReadAccess.GuardStopped | SourceReadAccess.Rejected guarded){com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(TempoTraceConnector.class.getName()),"TEMPO_TRACE_CONNECTOR_FAILED",guarded);throw guarded;}
         catch (RuntimeException failure) {com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(TempoTraceConnector.class.getName()),"TEMPO_TRACE_CONNECTOR_FAILED",failure); return result(ResultStatus.SOURCE_UNAVAILABLE, List.of()); }

@@ -8,7 +8,21 @@ import java.util.Objects;
  * 요구 근거 하나의 서버 수집 상태(SPEC §28.8). 사실 자료의 상태이며 LLM 의 자신감 수치가 아니다. ResultStatus 를 늘리지 않는다(§28.2).
  * 자료 없음·미지원·권한 거부·Source 장애·보존 범위 밖·미실행·관측 불가를 구분한다.
  */
-public record EvidenceCoverage(EvidenceNeed need, Status status, boolean serverAdded, List<Source> sources, List<String> reportItems, List<String> unavailableItems) {
+public record EvidenceCoverage(EvidenceNeed need, Status status, boolean serverAdded, List<Source> sources, List<String> reportItems, List<String> unavailableItems, Requirement requirement) {
+    /** 수집 상태와 답변 연결을 분리합니다. ANSWERED는 서버의 제한된 대조를 통과한 경우에만 사용합니다. */
+    public enum Completion { ANSWERED, PARTIAL, UNANSWERED, UNVERIFIED }
+    public record Requirement(String id, String request, String intent, String subject, List<String> stepIds,
+            boolean documents, List<Integer> factNumbers, List<Integer> sentenceIndexes, Completion completion, List<String> reasons, List<String> documentKeys) {
+        public Requirement(String id,String request,String intent,String subject,List<String> stepIds,boolean documents,List<Integer> factNumbers,List<Integer> sentenceIndexes,Completion completion,List<String> reasons){this(id,request,intent,subject,stepIds,documents,factNumbers,sentenceIndexes,completion,reasons,List.of());}
+        public Requirement {
+            Objects.requireNonNull(id); Objects.requireNonNull(request); Objects.requireNonNull(intent); Objects.requireNonNull(completion);
+            stepIds=List.copyOf(stepIds); factNumbers=List.copyOf(factNumbers); sentenceIndexes=List.copyOf(sentenceIndexes); reasons=List.copyOf(reasons);
+            documentKeys=documentKeys==null?List.of():List.copyOf(documentKeys);
+        }
+    }
+    public EvidenceCoverage(EvidenceNeed need,Status status,boolean serverAdded,List<Source> sources,List<String> reportItems,List<String> unavailableItems) {
+        this(need,status,serverAdded,sources,reportItems,unavailableItems,null);
+    }
     public enum Status {
         /** 제공 단계가 관측 행을 돌려줬다. */ COLLECTED,
         /** 제공 단계가 관측했지만 행이 0개다(원천 완전성이 확인된 범위에서만 "발생하지 않음"의 근거). */ NO_DATA,

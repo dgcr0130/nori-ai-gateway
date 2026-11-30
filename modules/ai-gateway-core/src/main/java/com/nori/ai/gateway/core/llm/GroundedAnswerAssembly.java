@@ -59,6 +59,7 @@ final class GroundedAnswerAssembly {
         var values=unit.values();
         if(values==null||!values.path("arguments").isObject()||!values.path("count").isIntegralNumber()||values.path("count").asInt()!=0)throw new IllegalArgumentException("조회 요약 근거가 잘못되었습니다");
         String tool=unit.location().path("toolId").asString();String description=descriptions.get(tool);
+        if(description==null||description.isBlank())description=switch(tool){case "logs.search"->"로그 조회";case "trace.search"->"추적 조회";case "git.searchCode"->"코드 조회";default->null;};
         if(description==null||description.isBlank())throw new IllegalArgumentException("조회 도구 설명이 없습니다");
         var arguments=values.get("arguments");String subject=arguments.path("eqp").asString("");String period="";
         if(arguments.path("from").isString()&&arguments.path("to").isString())period=" (기간 "+GroundedFacts.kst(arguments.get("from").asString())+" ~ "+GroundedFacts.kst(arguments.get("to").asString())+")";

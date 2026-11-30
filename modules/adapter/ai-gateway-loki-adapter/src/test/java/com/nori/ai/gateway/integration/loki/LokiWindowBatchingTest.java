@@ -40,17 +40,18 @@ class LokiWindowBatchingTest {
             var result = connector(stub).search(request("sources://TC/logs.search"), query(new TimeWindow(start, NOW)));
             assertThat(result.status()).isEqualTo(ResultStatus.PARTIAL); assertThat(result.items()).hasSize(1000);
             assertThat(stub.requests).hasSize(4);
-            assertThat(result.missingRanges()).containsExactly(new TimeWindow(start, NOW.minus(Duration.ofHours(6))));
+            assertThat(result.missingRanges()).containsExactly(new TimeWindow(start,NOW.minusSeconds(250).plusNanos(1)));
+            assertThat(result.sourceCoverage().get(3).limitations()).contains("TOTAL_LIMIT");
         }
     }
-    @Test void aLimitedSubqueryReportsStartToOldestReturnedTimestamp() throws Exception {
+    @Test void aRecoverableLimitedSubqueryCompletesAfterCheckingTheBoundaryAndOlderRange() throws Exception {
         try (var stub = new ConnectorTestSupport()) {
             stub.responder = req -> new Response(200, selectedApp(req).equals("tc-gateway")
-                ? loki("tc-gateway", "tc", IntStream.range(0, 500).mapToObj(i -> NOW.minusSeconds(i + 1)).toList()) : emptyLoki());
+                ? loki("tc-gateway", "tc", LokiAcquisitionSufficiencyTest.inWindow(req,IntStream.range(0, 500).mapToObj(i -> NOW.minusSeconds(i + 1)).toList())) : emptyLoki());
             Instant start = NOW.minus(Duration.ofHours(6));
             var result = connector(stub).search(request("sources://TC/logs.search"), query(new TimeWindow(start, NOW)));
-            assertThat(result.status()).isEqualTo(ResultStatus.PARTIAL); assertThat(result.items()).hasSize(500);
-            assertThat(result.missingRanges()).containsExactly(new TimeWindow(start, NOW.minusSeconds(500)));
+            assertThat(result.status()).isEqualTo(ResultStatus.SUCCESS); assertThat(result.items()).hasSize(500);
+            assertThat(result.missingRanges()).isEmpty();
         }
     }
     @Test void deadlineNeverStartsAnOlderUnqueriedWindowAndMarksItsExactRange() throws Exception {

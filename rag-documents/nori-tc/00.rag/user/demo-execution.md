@@ -7,6 +7,23 @@
 관련문서: 00.rag/user/demo-troubleshooting.md
 ```
 
+## 데모 시작·반복·종료 절차 개요
+```rag-meta
+확인일: 2026-11-26
+원천: nori-tc-ui-front/src/features/live-map/components/LiveMapDemoModal.tsx @ 49f938b37624 ; 시작·전체/설비별 종료 L259~378 L741~975
+원천: nori-tc-ui-front/src/i18n/locales/ko.json @ 49f938b37624 ; 데모 화면 명칭 L398~473 L981~985
+원천: nori-tc-ui-backend/ui/adapter/tc-ui-web-adapter/src/main/java/com/nori/tc/ui/adapters/web/simulator/LiveMapSimulatorRunFacade.java @ e30c1c936239 ; 시작·중지 L132~243
+원천: nori-tc-simulator/orchestrator/src/main/java/com/nori/tc/simulator/orchestrator/application/RunOrchestrationService.java @ 5e9b02e3ae16 ; 전체·설비별 중지 L264~320
+```
+
+LIVE_MAP_DEMO_RUN_READ로 Live-Map의 「데모 시작」을 열어 라인 트리 설비를 오른쪽 화살표로 「대상 설비」에 넣고 연결 범위·시나리오를 고른다. LIVE_MAP_DEMO_RUN_WRITE로 「테스트 시작」한다.
+
+「설비만 연결」·「MES만 연결」은 각 쪽 시나리오를 중지할 때까지 반복한다. 「모두 연결」은 설비 연결 후 MES 쪽을 실행하며 각 포트를 한 번씩 처리한다.
+
+「시뮬레이션 진행 현황」을 펼쳐 「현재 상태」와 완료/오류를 읽는다. 실행 전체 중지는 그 줄의 「전체 종료」, 한 대는 설비 행의 「종료」이며 다른 설비는 계속된다. 종료 뒤 상태를 확인한다.
+
+시작·종료 실패/시간초과면 현황을 갱신해 남은 실행을 확인한다. 실행 번호·설비·요청 시각·서버 문구를 담당자에게 전달한다. 「Run 종료 요청에 실패했습니다.」만으로 종료됐다고 판단하지 않는다.
+
 ## Live-Map에서 데모 시작 창 열기
 ```rag-meta
 원천: nori-tc-ui-front/src/app/Router.tsx @ 9fe69a75dcd3 ; Live-Map 진입 L82~87

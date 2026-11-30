@@ -54,6 +54,10 @@ terminal 상태·이벤트 집계의 정본은 승인 Spec §5.4의 표입니다
 
 ## 사실 답변과 영구 스냅샷
 
+의도 기반 사실 질의는 기존 `coverage`에 요구 연결 `requirement`를 보존합니다. `id`는 계획 순서의 `r1…`, `request`는 해당 원문 구획, `intent`·`subject`·`stepIds`·`documents`는 계획 연결입니다. `factNumbers`는 최종 선택 근거의 원래 1기반 번호이고 `sentenceIndexes`는 검증 후 남은 문장의 1기반 순서입니다. 수집 `status`와 답변 `completion`(`ANSWERED`·`PARTIAL`·`UNANSWERED`·`UNVERIFIED`)은 서로 다릅니다. 도구 성공·자료 존재·인용·단어 일치는 전체 요구 완료의 증명이 아닙니다. 의미를 확인하지 못한 자유 서술·절차·인과 요구는 `UNVERIFIED`로 남기며, 현재 자동 완료의 범위는 명시적 대상·필드 질문과 원문 필드/값의 관계까지 확인한 답변입니다.
+
+누락·권한거부·미실행·잘림·보관불명·STALE·CONFLICT·답변 부재와 의미 미확인은 `reasons`로 보존합니다. 일부 요구가 미완료면 정상 수집 SUCCESS/EMPTY를 전체 완료로 유지하지 않고 PARTIAL로 보정합니다. 확인된 답변은 그대로 두고 `answer.text`에 `확인하지 못한 요구와 범위:` 및 요구별 사유를 함께 저장하므로 기존 relay/widget에서도 보입니다. 근거가 전혀 없으면 `NO_EVIDENCE` 본문과 부족 사유를 같이 전달하며, 입력 예산/모델 실패의 기존 오류 코드는 유지합니다. 새 조회 기능이나 의미 완결성 보증을 추가한 계약은 아닙니다. 이전 응답의 request 생략·기존 coverage/answer 구조는 읽기 호환합니다.
+
 사실 답변의 `result.payload.answer`는 `{kind,text,citations,sentences}`입니다. `kind`는 `ANSWER`, `PARTIAL`, `NO_EVIDENCE`이고 `sentences`는 대조를 통과한 `{text,citations:[번호]}`만 보존합니다. 인용 목록은 `{number,evidenceId,sourceType,location,title}`이며 문서 위치는 bucket·objectKey·revision·section·lineFrom·lineTo, 비문서 위치는 해당 조회 항목의 위치입니다. 화면용 text에는 문장 뒤 `[1]` 형식 인용을 붙입니다. 일반 도움말 답변도 같은 구조이며 `kind`는 `ANSWER`, `text`는 도움말 평문, `citations`·`sentences`는 빈 배열입니다.
 
 문장은 1~20개, 문장 text는 1~1000 코드포인트·줄바꿈 금지, 문장별 인용은 1~6개입니다. 잘못된 인용·수치·식별자·이름을 포함한 문장은 제거합니다. 일부 제거 또는 통과 문장이 PARTIAL·STALE·CONFLICT 근거를 인용하면 kind는 PARTIAL입니다. 고정 문구는 그 순서로 각각 한 번 공개 text 끝에만 붙이고 sentences에는 넣지 않습니다. 통과 문장 0개나 불충분은 `{kind:"NO_EVIDENCE",text:"근거 없음",citations:[],sentences:[]}`입니다. 정상 자료 부족은 EMPTY·SUCCEEDED이며 장애·부분·절삭은 실제 집계를 보존합니다. 생성 장애는 블록·근거가 모두 없으면 FAILED, 하나라도 있으면 PARTIAL이며 errorCode는 LLM_UNAVAILABLE입니다. 미검증 답변·스냅샷은 저장하지 않습니다.

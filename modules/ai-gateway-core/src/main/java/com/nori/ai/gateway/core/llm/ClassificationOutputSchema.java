@@ -11,9 +11,17 @@ final class ClassificationOutputSchema {
         var subjects = new ArrayList<Object>(candidates); subjects.add(null);
         var intentSchema = visible.isEmpty() ? Map.<String,Object>of("not", Map.of())
             : Map.<String,Object>of("type", "string", "enum", visible.stream().map(ClassificationIntent::id).toList());
-        var need = object(Map.of("intent", intentSchema, "subject", Map.of("enum", subjects)));
+        var need = object(Map.of("intent", intentSchema, "subject", Map.of("enum", subjects),
+            "request",Map.of("type","string","minLength",1,"maxLength",1000)));
         return new StructuredOutput(SchemaContracts.JSON.writeValueAsString(object(Map.of("needs",
             Map.of("type", "array", "minItems", 1, "maxItems", 4, "items", need)))));
+    }
+    /** 모델 전송은 새 필수 계약, 저장된 구 응답의 읽기만 request 생략을 허용합니다. */
+    static StructuredOutput compatible(StructuredOutput output) {
+        var schema=(tools.jackson.databind.node.ObjectNode)SchemaContracts.JSON.readTree(output.schema());
+        var item=(tools.jackson.databind.node.ObjectNode)schema.path("properties").path("needs").path("items");
+        item.set("required",SchemaContracts.JSON.valueToTree(List.of("intent","subject")));
+        return new StructuredOutput(SchemaContracts.JSON.writeValueAsString(schema));
     }
 
     private static Map<String,Object> object(Map<String,?> properties) {

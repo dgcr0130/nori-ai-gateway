@@ -1,0 +1,378 @@
+[ {
+  "sourceType" : "SYSTEM",
+  "parentKey" : null,
+  "location" : {
+    "toolId" : "tc.eqp.readRegistration",
+    "ref" : "ETC_001",
+    "observedAt" : "2026-11-25T23:09:39.251169627Z"
+  },
+  "header" : "{\"observedAt\":\"2026-11-25T23:09:39.251169627Z\",\"ref\":\"ETC_001\",\"toolId\":\"tc.eqp.readRegistration\"}",
+  "body" : "[설비 등록 정보]\n조회 조건 > 설비(eqp): ETC_001\n설비 ID(eqpId): ETC_001\n통신 방식(commInterface): SOCKET\n통신 모드(commMode): PASSIVE\n개발 설비 여부(isDev): true\n라우팅 파티션(routePartition): 0\n설비 IP(eqpIp): 0.0.0.0\n설비 포트(eqpPort): 6100\n적용 파라미터 버전(appliedParamVersion): 26.07.11.0000\n사용 여부(enabled): true\n생성 시각(createdAt): 2026-07-06T23:28:06.844260Z\n수정 시각(updatedAt): 2026-07-11T09:12:19.291346Z\n생성자(createdBy): LOADTEST\n수정자(updatedBy): admin",
+  "permissions" : [ "EQP_READ" ],
+  "status" : "SUCCESS",
+  "observedAt" : "2026-11-25T23:09:39.251169627Z",
+  "missingFields" : [ ],
+  "retentionMeta" : {
+    "missingRanges" : [ ],
+    "unverifiedRanges" : [ ]
+  },
+  "warnings" : [ ],
+  "childLocations" : [ ],
+  "values" : {
+    "eqpId" : "ETC_001",
+    "commInterface" : "SOCKET",
+    "commMode" : "PASSIVE",
+    "isDev" : true,
+    "routePartition" : 0,
+    "eqpIp" : "0.0.0.0",
+    "eqpPort" : 6100,
+    "appliedParamVersion" : "26.07.11.0000",
+    "enabled" : true,
+    "createdAt" : "2026-07-06T23:28:06.844260Z",
+    "updatedAt" : "2026-07-11T09:12:19.291346Z",
+    "createdBy" : "LOADTEST",
+    "updatedBy" : "admin"
+  }
+}, {
+  "sourceType" : "SYSTEM",
+  "parentKey" : null,
+  "location" : {
+    "toolId" : "tc.eqp.readRegistration",
+    "ref" : "ETC_001:line",
+    "observedAt" : "2026-11-25T23:09:39.251169627Z"
+  },
+  "header" : "{\"observedAt\":\"2026-11-25T23:09:39.251169627Z\",\"ref\":\"ETC_001:line\",\"toolId\":\"tc.eqp.readRegistration\"}",
+  "body" : "[등록 라인]\n조회 조건 > 설비(eqp): ETC_001\n라인 관계(lineStatus): 조회됨\n라인 코드(lineCode): A_LINE\n라인 이름(lineName): A Line\n라인 활성 여부(lineActive): true",
+  "permissions" : [ "EQP_READ" ],
+  "status" : "SUCCESS",
+  "observedAt" : "2026-11-25T23:09:39.251169627Z",
+  "missingFields" : [ ],
+  "retentionMeta" : {
+    "missingRanges" : [ ],
+    "unverifiedRanges" : [ ]
+  },
+  "warnings" : [ ],
+  "childLocations" : [ ],
+  "values" : {
+    "lineStatus" : "조회됨",
+    "lineCode" : "A_LINE",
+    "lineName" : "A Line",
+    "lineActive" : true
+  }
+}, {
+  "sourceType" : "SYSTEM",
+  "parentKey" : null,
+  "location" : {
+    "toolId" : "tc.eqp.readRegistration",
+    "ref" : "ETC_001:model",
+    "observedAt" : "2026-11-25T23:09:39.251169627Z"
+  },
+  "header" : "{\"observedAt\":\"2026-11-25T23:09:39.251169627Z\",\"ref\":\"ETC_001:model\",\"toolId\":\"tc.eqp.readRegistration\"}",
+  "body" : "[등록 모델]\n조회 조건 > 설비(eqp): ETC_001\n모델 이름(modelName): DEMO_MAKER_MODEL_T02_admin\n상위 모델(parentModel): DEMO_MAKER_MODEL\n모델 버전(modelVersion): 26.07.09.0000\n통신 방식(commInterface): SOCKET\n상태(status): DEPRECATED\n설명(description): 18차\n제조사(maker): NORI\n생성 시각(createdAt): 2026-07-08T23:31:46.478Z\n수정 시각(updatedAt): 2026-07-13T03:54:32.169Z\n생성자(createdBy): admin\n수정자(updatedBy): admin",
+  "permissions" : [ "EQP_READ" ],
+  "status" : "SUCCESS",
+  "observedAt" : "2026-11-25T23:09:39.251169627Z",
+  "missingFields" : [ ],
+  "retentionMeta" : {
+    "missingRanges" : [ ],
+    "unverifiedRanges" : [ ]
+  },
+  "warnings" : [ ],
+  "childLocations" : [ ],
+  "values" : {
+    "modelName" : "DEMO_MAKER_MODEL_T02_admin",
+    "parentModel" : "DEMO_MAKER_MODEL",
+    "modelVersion" : "26.07.09.0000",
+    "commInterface" : "SOCKET",
+    "status" : "DEPRECATED",
+    "description" : "18차",
+    "maker" : "NORI",
+    "createdAt" : "2026-07-08T23:31:46.478Z",
+    "updatedAt" : "2026-07-13T03:54:32.169Z",
+    "createdBy" : "admin",
+    "updatedBy" : "admin"
+  }
+}, {
+  "sourceType" : "SYSTEM",
+  "parentKey" : null,
+  "location" : {
+    "toolId" : "tc.eqp.readRegistration",
+    "ref" : "ETC_001:socket",
+    "observedAt" : "2026-11-25T23:09:39.251169627Z"
+  },
+  "header" : "{\"observedAt\":\"2026-11-25T23:09:39.251169627Z\",\"ref\":\"ETC_001:socket\",\"toolId\":\"tc.eqp.readRegistration\"}",
+  "body" : "[SOCKET 통신 설정]\n조회 조건 > 설비(eqp): ETC_001\n소켓 프로토콜 유형(socketProtocolType): LINE_DELIMITED\n문자 인코딩(charset): UTF-8\n하트비트 사용 여부(heartbeatEnabled): true\n하트비트 간격(heartbeatInterval): 30\n읽기 타임아웃(readTimeout): 0\n쓰기 타임아웃(writeTimeout): 0\n최대 프레임 바이트(maxFrameSizeBytes): 8192\n연결 유지 사용 여부(keepAliveEnabled): true\n생성 시각(createdAt): 2026-07-06T23:28:06.844Z\n수정 시각(updatedAt): 2026-07-06T23:28:06.844Z",
+  "permissions" : [ "EQP_READ" ],
+  "status" : "SUCCESS",
+  "observedAt" : "2026-11-25T23:09:39.251169627Z",
+  "missingFields" : [ ],
+  "retentionMeta" : {
+    "missingRanges" : [ ],
+    "unverifiedRanges" : [ ]
+  },
+  "warnings" : [ ],
+  "childLocations" : [ ],
+  "values" : {
+    "socketProtocolType" : "LINE_DELIMITED",
+    "charset" : "UTF-8",
+    "heartbeatEnabled" : true,
+    "heartbeatInterval" : 30,
+    "readTimeout" : 0,
+    "writeTimeout" : 0,
+    "maxFrameSizeBytes" : 8192,
+    "keepAliveEnabled" : true,
+    "createdAt" : "2026-07-06T23:28:06.844Z",
+    "updatedAt" : "2026-07-06T23:28:06.844Z"
+  }
+}, {
+  "sourceType" : "SYSTEM",
+  "parentKey" : null,
+  "location" : {
+    "toolId" : "tc.eqp.readRegistration",
+    "ref" : "ETC_001:log-policy",
+    "observedAt" : "2026-11-25T23:09:39.251169627Z"
+  },
+  "header" : "{\"observedAt\":\"2026-11-25T23:09:39.251169627Z\",\"ref\":\"ETC_001:log-policy\",\"toolId\":\"tc.eqp.readRegistration\"}",
+  "body" : "[로그 정책]\n조회 조건 > 설비(eqp): ETC_001\n로그 레벨(logLevel): INFO\n로그 보관 일수(logRetentionDays): 7\n로그 경로(logPath): \\\n수정 시각(updatedAt): 2026-07-06T23:28:06.844Z",
+  "permissions" : [ "EQP_READ" ],
+  "status" : "SUCCESS",
+  "observedAt" : "2026-11-25T23:09:39.251169627Z",
+  "missingFields" : [ ],
+  "retentionMeta" : {
+    "missingRanges" : [ ],
+    "unverifiedRanges" : [ ]
+  },
+  "warnings" : [ ],
+  "childLocations" : [ ],
+  "values" : {
+    "logLevel" : "INFO",
+    "logRetentionDays" : 7,
+    "logPath" : "\\",
+    "updatedAt" : "2026-07-06T23:28:06.844Z"
+  }
+}, {
+  "sourceType" : "SYSTEM",
+  "parentKey" : null,
+  "location" : {
+    "toolId" : "tc.eqp.readRegistration",
+    "ref" : "ETC_001:parameter:442",
+    "observedAt" : "2026-11-25T23:09:39.251169627Z"
+  },
+  "header" : "{\"observedAt\":\"2026-11-25T23:09:39.251169627Z\",\"ref\":\"ETC_001:parameter:442\",\"toolId\":\"tc.eqp.readRegistration\"}",
+  "body" : "[설비 파라미터]\n조회 조건 > 설비(eqp): ETC_001\n파라미터 이름(paramName): PORTCOUNT\n버전(paramVersion): 26.07.11.0001\n파라미터 값(paramValue): 3\n설명(description): \n생성자(createdBy): admin\n수정 시각(updatedAt): 2026-07-11T09:10:26.053Z",
+  "permissions" : [ "EQP_READ" ],
+  "status" : "SUCCESS",
+  "observedAt" : "2026-11-25T23:09:39.251169627Z",
+  "missingFields" : [ ],
+  "retentionMeta" : {
+    "missingRanges" : [ ],
+    "unverifiedRanges" : [ ]
+  },
+  "warnings" : [ ],
+  "childLocations" : [ ],
+  "values" : {
+    "paramName" : "PORTCOUNT",
+    "paramVersion" : "26.07.11.0001",
+    "paramValue" : "3",
+    "description" : "",
+    "createdBy" : "admin",
+    "updatedAt" : "2026-07-11T09:10:26.053Z"
+  }
+}, {
+  "sourceType" : "SYSTEM",
+  "parentKey" : null,
+  "location" : {
+    "toolId" : "tc.eqp.readRegistration",
+    "ref" : "ETC_001:parameter:441",
+    "observedAt" : "2026-11-25T23:09:39.251169627Z"
+  },
+  "header" : "{\"observedAt\":\"2026-11-25T23:09:39.251169627Z\",\"ref\":\"ETC_001:parameter:441\",\"toolId\":\"tc.eqp.readRegistration\"}",
+  "body" : "[설비 파라미터]\n조회 조건 > 설비(eqp): ETC_001\n파라미터 이름(paramName): PROCESS_TYPE\n버전(paramVersion): 26.07.11.0001\n파라미터 값(paramValue): ETC\n설명(description): \n생성자(createdBy): admin\n수정 시각(updatedAt): 2026-07-11T09:10:26.051Z",
+  "permissions" : [ "EQP_READ" ],
+  "status" : "SUCCESS",
+  "observedAt" : "2026-11-25T23:09:39.251169627Z",
+  "missingFields" : [ ],
+  "retentionMeta" : {
+    "missingRanges" : [ ],
+    "unverifiedRanges" : [ ]
+  },
+  "warnings" : [ ],
+  "childLocations" : [ ],
+  "values" : {
+    "paramName" : "PROCESS_TYPE",
+    "paramVersion" : "26.07.11.0001",
+    "paramValue" : "ETC",
+    "description" : "",
+    "createdBy" : "admin",
+    "updatedAt" : "2026-07-11T09:10:26.051Z"
+  }
+}, {
+  "sourceType" : "SYSTEM",
+  "parentKey" : null,
+  "location" : {
+    "toolId" : "tc.eqp.readRegistration",
+    "ref" : "ETC_001:parameter:428",
+    "observedAt" : "2026-11-25T23:09:39.251169627Z"
+  },
+  "header" : "{\"observedAt\":\"2026-11-25T23:09:39.251169627Z\",\"ref\":\"ETC_001:parameter:428\",\"toolId\":\"tc.eqp.readRegistration\"}",
+  "body" : "[설비 파라미터]\n조회 조건 > 설비(eqp): ETC_001\n파라미터 이름(paramName): PORTCOUNT\n버전(paramVersion): 26.07.11.0000\n파라미터 값(paramValue): 1\n설명(description): \n생성자(createdBy): admin\n수정 시각(updatedAt): 2026-07-11T02:33:02.130Z",
+  "permissions" : [ "EQP_READ" ],
+  "status" : "SUCCESS",
+  "observedAt" : "2026-11-25T23:09:39.251169627Z",
+  "missingFields" : [ ],
+  "retentionMeta" : {
+    "missingRanges" : [ ],
+    "unverifiedRanges" : [ ]
+  },
+  "warnings" : [ ],
+  "childLocations" : [ ],
+  "values" : {
+    "paramName" : "PORTCOUNT",
+    "paramVersion" : "26.07.11.0000",
+    "paramValue" : "1",
+    "description" : "",
+    "createdBy" : "admin",
+    "updatedAt" : "2026-07-11T02:33:02.130Z"
+  }
+}, {
+  "sourceType" : "SYSTEM",
+  "parentKey" : null,
+  "location" : {
+    "toolId" : "tc.eqp.readRegistration",
+    "ref" : "ETC_001:parameter:427",
+    "observedAt" : "2026-11-25T23:09:39.251169627Z"
+  },
+  "header" : "{\"observedAt\":\"2026-11-25T23:09:39.251169627Z\",\"ref\":\"ETC_001:parameter:427\",\"toolId\":\"tc.eqp.readRegistration\"}",
+  "body" : "[설비 파라미터]\n조회 조건 > 설비(eqp): ETC_001\n파라미터 이름(paramName): PROCESS_TYPE\n버전(paramVersion): 26.07.11.0000\n파라미터 값(paramValue): ETC\n설명(description): \n생성자(createdBy): admin\n수정 시각(updatedAt): 2026-07-11T02:33:02.129Z",
+  "permissions" : [ "EQP_READ" ],
+  "status" : "SUCCESS",
+  "observedAt" : "2026-11-25T23:09:39.251169627Z",
+  "missingFields" : [ ],
+  "retentionMeta" : {
+    "missingRanges" : [ ],
+    "unverifiedRanges" : [ ]
+  },
+  "warnings" : [ ],
+  "childLocations" : [ ],
+  "values" : {
+    "paramName" : "PROCESS_TYPE",
+    "paramVersion" : "26.07.11.0000",
+    "paramValue" : "ETC",
+    "description" : "",
+    "createdBy" : "admin",
+    "updatedAt" : "2026-07-11T02:33:02.129Z"
+  }
+}, {
+  "sourceType" : "SYSTEM",
+  "parentKey" : null,
+  "location" : {
+    "toolId" : "tc.eqp.readRegistration",
+    "ref" : "ETC_001:parameter:184",
+    "observedAt" : "2026-11-25T23:09:39.251169627Z"
+  },
+  "header" : "{\"observedAt\":\"2026-11-25T23:09:39.251169627Z\",\"ref\":\"ETC_001:parameter:184\",\"toolId\":\"tc.eqp.readRegistration\"}",
+  "body" : "[설비 파라미터]\n조회 조건 > 설비(eqp): ETC_001\n파라미터 이름(paramName): PROCESS_TYPE\n버전(paramVersion): 26.04.28.0000\n파라미터 값(paramValue): ETC\n설명(description): \n생성자(createdBy): LOADTEST\n수정 시각(updatedAt): 2026-07-07T00:26:34.073Z",
+  "permissions" : [ "EQP_READ" ],
+  "status" : "SUCCESS",
+  "observedAt" : "2026-11-25T23:09:39.251169627Z",
+  "missingFields" : [ ],
+  "retentionMeta" : {
+    "missingRanges" : [ ],
+    "unverifiedRanges" : [ ]
+  },
+  "warnings" : [ ],
+  "childLocations" : [ ],
+  "values" : {
+    "paramName" : "PROCESS_TYPE",
+    "paramVersion" : "26.04.28.0000",
+    "paramValue" : "ETC",
+    "description" : "",
+    "createdBy" : "LOADTEST",
+    "updatedAt" : "2026-07-07T00:26:34.073Z"
+  }
+}, {
+  "sourceType" : "SYSTEM",
+  "parentKey" : null,
+  "location" : {
+    "toolId" : "tc.eqp.readRegistration",
+    "ref" : "ETC_001:parameter-version:88",
+    "observedAt" : "2026-11-25T23:09:39.251169627Z"
+  },
+  "header" : "{\"observedAt\":\"2026-11-25T23:09:39.251169627Z\",\"ref\":\"ETC_001:parameter-version:88\",\"toolId\":\"tc.eqp.readRegistration\"}",
+  "body" : "[설비 파라미터 버전]\n조회 조건 > 설비(eqp): ETC_001\n버전(paramVersion): 26.07.11.0001\n설명(versionDescription): 없음\n생성 시각(createdAt): 2026-07-11T09:10:26.056Z\n수정 시각(updatedAt): 2026-07-11T09:10:26.056Z\n생성자(createdBy): admin\n수정자(updatedBy): admin",
+  "permissions" : [ "EQP_READ" ],
+  "status" : "SUCCESS",
+  "observedAt" : "2026-11-25T23:09:39.251169627Z",
+  "missingFields" : [ ],
+  "retentionMeta" : {
+    "missingRanges" : [ ],
+    "unverifiedRanges" : [ ]
+  },
+  "warnings" : [ ],
+  "childLocations" : [ ],
+  "values" : {
+    "paramVersion" : "26.07.11.0001",
+    "versionDescription" : null,
+    "createdAt" : "2026-07-11T09:10:26.056Z",
+    "updatedAt" : "2026-07-11T09:10:26.056Z",
+    "createdBy" : "admin",
+    "updatedBy" : "admin"
+  }
+}, {
+  "sourceType" : "SYSTEM",
+  "parentKey" : null,
+  "location" : {
+    "toolId" : "tc.eqp.readRegistration",
+    "ref" : "ETC_001:parameter-version:85",
+    "observedAt" : "2026-11-25T23:09:39.251169627Z"
+  },
+  "header" : "{\"observedAt\":\"2026-11-25T23:09:39.251169627Z\",\"ref\":\"ETC_001:parameter-version:85\",\"toolId\":\"tc.eqp.readRegistration\"}",
+  "body" : "[설비 파라미터 버전]\n조회 조건 > 설비(eqp): ETC_001\n버전(paramVersion): 26.07.11.0000\n설명(versionDescription): 없음\n생성 시각(createdAt): 2026-07-11T02:33:02.132Z\n수정 시각(updatedAt): 2026-07-11T02:33:02.132Z\n생성자(createdBy): admin\n수정자(updatedBy): admin",
+  "permissions" : [ "EQP_READ" ],
+  "status" : "SUCCESS",
+  "observedAt" : "2026-11-25T23:09:39.251169627Z",
+  "missingFields" : [ ],
+  "retentionMeta" : {
+    "missingRanges" : [ ],
+    "unverifiedRanges" : [ ]
+  },
+  "warnings" : [ ],
+  "childLocations" : [ ],
+  "values" : {
+    "paramVersion" : "26.07.11.0000",
+    "versionDescription" : null,
+    "createdAt" : "2026-07-11T02:33:02.132Z",
+    "updatedAt" : "2026-07-11T02:33:02.132Z",
+    "createdBy" : "admin",
+    "updatedBy" : "admin"
+  }
+}, {
+  "sourceType" : "SYSTEM",
+  "parentKey" : null,
+  "location" : {
+    "toolId" : "tc.eqp.readRegistration",
+    "ref" : "ETC_001:port:512",
+    "observedAt" : "2026-11-25T23:09:39.251169627Z"
+  },
+  "header" : "{\"observedAt\":\"2026-11-25T23:09:39.251169627Z\",\"ref\":\"ETC_001:port:512\",\"toolId\":\"tc.eqp.readRegistration\"}",
+  "body" : "[설비 포트]\n조회 조건 > 설비(eqp): ETC_001\n포트 ID(portId): 1\n포트 유형(portType): 없음\n포트 상태(portState): DOWN\n캐리어 ID(carrierId): tcar2607300001\n캐리어 유형(carrierType): 없음\n캐리어 상태(carrierState): 없음\n수정 시각(updatedAt): 2026-07-30T02:50:48.803Z",
+  "permissions" : [ "EQP_READ" ],
+  "status" : "SUCCESS",
+  "observedAt" : "2026-11-25T23:09:39.251169627Z",
+  "missingFields" : [ ],
+  "retentionMeta" : {
+    "missingRanges" : [ ],
+    "unverifiedRanges" : [ ]
+  },
+  "warnings" : [ ],
+  "childLocations" : [ ],
+  "values" : {
+    "portId" : "1",
+    "portType" : null,
+    "portState" : "DOWN",
+    "carrierId" : "tcar2607300001",
+    "carrierType" : null,
+    "carrierState" : null,
+    "updatedAt" : "2026-07-30T02:50:48.803Z"
+  }
+} ]

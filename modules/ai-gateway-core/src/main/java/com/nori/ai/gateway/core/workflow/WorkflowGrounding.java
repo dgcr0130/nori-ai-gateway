@@ -31,7 +31,10 @@ public final class WorkflowGrounding {
         public Prepared(WorkflowOutcome outcome,EvidenceSelection.Selected selected,boolean sufficient,Optional<ClassificationService.HistoryPair> history){this(outcome,selected,sufficient,history,List.of());}
         public Prepared(WorkflowOutcome outcome,EvidenceSelection.Selected selected,boolean sufficient){this(outcome,selected,sufficient,Optional.empty());}
     }
-    @FunctionalInterface public interface TransmissionBudget {boolean fits(JobContext job,List<EvidenceUnit> units,Optional<ClassificationService.HistoryPair> history);}
+    @FunctionalInterface public interface TransmissionBudget {
+        boolean fits(JobContext job,List<EvidenceUnit> units,Optional<ClassificationService.HistoryPair> history);
+        default boolean fits(JobContext job,List<EvidenceUnit> units,Optional<ClassificationService.HistoryPair> history,List<ComposerService.CoverageDigest> coverage){return fits(job,units,history);}
+    }
     private final TransmissionBudget transmission;
     private final DocumentSearch search;private final SearchLanguage language;private final SearchSettings settings;
     private final EvidenceSelection selection;private final Inputs inputs;private final Clock clock;private final ExpiryCheckpoint expiry;
@@ -58,10 +61,11 @@ public final class WorkflowGrounding {
         var targets=SchemaContracts.JSON.convertValue(job.classification().getOrDefault("targets",List.of()),new tools.jackson.core.type.TypeReference<List<ResourceRef>>(){}).stream().map(ResourceRef::ref).toList();
         var rounds=new ArrayList<DocumentSearch.Round>();var traces=new ArrayList<>(outcome.trace());
         var history=currentHistory(job);
-        var selected=select(job,rounds,source.units(),history);boolean sufficient=false;
+        var keyGroups=plan.documents().keyGroups();
+        var selected=select(job,rounds,source.units(),history,keyGroups);boolean sufficient=false;
         if(plan.documents().required()) {
             for(int round=0;round<=settings.retryCount();round++) {
-                if(round>0&&!calls.tryStartSupplementRound())break;
+                if(round>0&&!calls.tryStartSupplementRound()){traces.add(new WorkflowOutcome.Trace("documents-"+(round+1),WorkflowOutcome.TraceOutcome.TOOL_LIMIT_REACHED));break;}
                 if(!calls.tryAcquireDocumentSearch()){traces.add(new WorkflowOutcome.Trace("documents.search",WorkflowOutcome.TraceOutcome.TOOL_LIMIT_REACHED));break;}
                 expiry.assertLive(job.cancellation());
                 try {
@@ -70,10 +74,20 @@ public final class WorkflowGrounding {
                         var glossary=inputs.glossary(job);query=glossary.isEmpty()?job.requestInput().maskedQuestion():query+" "+String.join(" ",new TreeMap<>(glossary).values());
                     }
                     var bound=CitedHistoryContext.reference(job);if(bound.isPresent())query=CitedHistoryContext.retrievalQuery(query,bound.get(),history);
+                    var ownCodes=new TreeSet<String>();
+                    for(var unit:source.units())if(unit.location().path("accessScope").asString().equals("AUTHENTICATED_SELF")
+                            &&unit.location().path("actorSubject").asString().equals(job.scope().sub())&&unit.values()!=null)
+                        for(var code:unit.values().path("permissionCodes"))if(code.isString()&&code.asString().matches("[A-Z0-9_]{1,64}"))ownCodes.add(code.asString());
+                    // 검증 주체의 실제 보유 코드로 설명 자료를 찾고 일반 기능 목록을 본인 작업으로 대체하지 않습니다.
+                    if(!ownCodes.isEmpty())query=String.join(" ",ownCodes.stream().limit(16).toList())+" 권한 코드 작업 의미 "+query;
                     var debug=System.getLogger(WorkflowGrounding.class.getName());
                     if(debug.isLoggable(System.Logger.Level.DEBUG))debug.log(System.Logger.Level.DEBUG,
                         "GROUNDING_SEARCH job={0} round={1} querySha={2}",job.jobId(),round,AnswerSnapshot.sha(query));
-                    var found=search.search(job.scope(),query,job.requestInput().maskedQuestion(),targets,settings,Set.of(),job.cancellation());expiry.assertLive(job.cancellation());
+                    var currentSelection=selected;
+                    var searchKeys=new LinkedHashSet<String>();
+                    for(var group:keyGroups)if(round==0||currentSelection.units().stream().noneMatch(unit->unit.sourceType().equals("DOCUMENT")&&group.contains(unit.location().path("objectKey").asString())))searchKeys.addAll(group);
+                    if(searchKeys.isEmpty())keyGroups.forEach(searchKeys::addAll);
+                    var found=search.search(job.scope(),query,job.requestInput().maskedQuestion(),targets,settings,searchKeys,job.cancellation());expiry.assertLive(job.cancellation());
                     var verifiedHistory=currentHistory(job);
                     var verified=found.verified().stream().filter(answer->{
                         var candidate=select(job,List.of(new DocumentSearch.Round(List.of(),List.of(),List.of(),List.of(answer))),List.of(),verifiedHistory);
@@ -86,13 +100,16 @@ public final class WorkflowGrounding {
                 }catch(InferenceClient.EmbeddingFailed unavailable) {com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(WorkflowGrounding.class.getName()),"WORKFLOW_GROUNDING_FAILED",unavailable);
                     stages.add(documentStage(job,round,ResultStatus.SOURCE_UNAVAILABLE,0));break;
                 }
-                history=currentHistory(job);selected=select(job,rounds,source.units(),history);
+                history=currentHistory(job);selected=select(job,rounds,source.units(),history,keyGroups);
                 sufficient=sufficient(job,targets,source.businessTargets(),source.codeTargets(),selected.units(),history);
-                if(sufficient)break;
+                var selectedNow=selected;
+                if(sufficient&&keyGroups.stream().allMatch(group->selectedNow.units().stream().anyMatch(unit->unit.sourceType().equals("DOCUMENT")&&group.contains(unit.location().path("objectKey").asString()))))break;
             }
         } else sufficient=sufficient(job,targets,source.businessTargets(),source.codeTargets(),selected.units(),history);
         // 실패 뒤에도 이전 회차의 선택과 자료 상태를 보존합니다.
-        history=currentHistory(job);selected=select(job,rounds,source.units(),history);sufficient=sufficient(job,targets,source.businessTargets(),source.codeTargets(),selected.units(),history);
+        history=currentHistory(job);selected=select(job,rounds,source.units(),history,keyGroups);sufficient=sufficient(job,targets,source.businessTargets(),source.codeTargets(),selected.units(),history);
+        if(!plan.requirements().isEmpty())selected=boundRequirements(job,plan.requirements(),
+            new WorkflowOutcome(stages,outcome.blocks(),outcome.evidence(),outcome.sourceDeps(),traces,outcome.toolExecutionRefs(),outcome.rejection()),selected,history);
         // 스냅샷의 실제 선택 본문과 결속할 수 있는 해시/개수만 남기며 검색식·대상·근거 원문은 로깅하지 않습니다.
         var diagnostic=System.getLogger(WorkflowGrounding.class.getName());
         if(diagnostic.isLoggable(System.Logger.Level.DEBUG))diagnostic.log(System.Logger.Level.DEBUG,
@@ -188,13 +205,32 @@ public final class WorkflowGrounding {
         return !reportOwners.isEmpty()&&supportOwners.stream().allMatch(owners->owners.stream().anyMatch(reportOwners::contains));
     }
     private boolean fits(JobContext job,List<EvidenceUnit> units,List<CitedHistoryContext.Pair> available) {
+        return fits(job,units,available,List.of());
+    }
+    private boolean fits(JobContext job,List<EvidenceUnit> units,List<CitedHistoryContext.Pair> available,List<EvidenceCoverage> requirements) {
         try {
             var history=matchedHistory(job,targets(job),units,available);
-            return selection.fitsTransmission(GroundedFacts.data(job.requestInput().maskedQuestion(),units,history),GroundedFacts.output(units.size()).schema())&&transmission.fits(job,units,history);
+            var digest=EvidenceCoverageEvaluator.digests(requirements);
+            return selection.fitsTransmission(GroundedFacts.data(job.requestInput().maskedQuestion(),units,history,digest),GroundedFacts.output(units.size()).schema())&&transmission.fits(job,units,history,digest);
         }catch(IllegalArgumentException invalid){com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(WorkflowGrounding.class.getName()),"WORKFLOW_GROUNDING_FAILED",invalid);return false;}
+    }
+    private EvidenceSelection.Selected boundRequirements(JobContext job,List<EvidenceCoverage> requirements,WorkflowOutcome outcome,EvidenceSelection.Selected initial,List<CitedHistoryContext.Pair> available) {
+        var selected=initial;
+        // 요구 상태·경고를 지우는 대신 전송 가능한 전체 근거 단위만 남깁니다. 최종 선택 순서가 인용 번호의 정본입니다.
+        while(!selected.units().isEmpty()&&!fits(job,selected.units(),available,coverage.selected(requirements,outcome,selected))) {
+            var units=new ArrayList<>(selected.units());var pinned=new HashSet<Integer>();
+            // 요구 digest까지 포함한 마지막 축소에서도 별도 절차 문서를 원천 행보다 먼저 버리지 않습니다.
+            for(var value:requirements)if(value.requirement()!=null&&value.requirement().documents())for(int i=0;i<units.size();i++)if(units.get(i).sourceType().equals("DOCUMENT")&&value.requirement().documentKeys().contains(units.get(i).location().path("objectKey").asString())){pinned.add(i);break;}
+            int remove=units.size()-1;while(remove>=0&&pinned.contains(remove))remove--;if(remove<0)remove=units.size()-1;
+            units.remove(remove);selected=new EvidenceSelection.Selected(units,EvidenceSelection.json(units),true);
+        }
+        return selected;
     }
     private EvidenceSelection.Selected select(JobContext job,List<DocumentSearch.Round> rounds,List<EvidenceUnit> sources,List<CitedHistoryContext.Pair> available) {
         return selection.select(rounds,sources,settings,units->fits(job,units,available));
+    }
+    private EvidenceSelection.Selected select(JobContext job,List<DocumentSearch.Round> rounds,List<EvidenceUnit> sources,List<CitedHistoryContext.Pair> available,List<List<String>> keyGroups) {
+        return selection.select(rounds,sources,settings,units->fits(job,units,available),keyGroups);
     }
     /** 검색 뒤 작성 직전의 현재 접근을 다시 확인하며 과거 답변을 근거로 사용하지 않습니다. */
     public Prepared refresh(JobContext job,Prepared prepared) {
@@ -220,7 +256,7 @@ public final class WorkflowGrounding {
         var debug=System.getLogger(WorkflowGrounding.class.getName());
         if(debug.isLoggable(System.Logger.Level.DEBUG))debug.log(System.Logger.Level.DEBUG,"GROUNDING_HISTORY job={0} sourceJob={1} citationSha={2} matched={3} sufficient={4}",job.jobId(),
             CitedHistoryContext.reference(job).map(ref->ref.pair().sourceJobId()).orElse("NONE"),CitedHistoryContext.reference(job).map(ref->AnswerSnapshot.sha(SchemaContracts.JSON.writeValueAsString(ref.pair().citations()))).orElse("NONE"),history.isPresent(),sufficient);
-        return new Prepared(prepared.outcome(),prepared.selected(),sufficient,history,prepared.businessTargets(),prepared.codeTargets());
+        return new Prepared(updated,selected,sufficient,history,prepared.businessTargets(),prepared.codeTargets());
     }
     private Set<ResultSourceDeps.DocKey> documentKeys(JobContext job,List<EvidenceUnit> units) {
         var keys=new LinkedHashSet<ResultSourceDeps.DocKey>();
@@ -244,6 +280,6 @@ public final class WorkflowGrounding {
     }
     private WorkflowOutcome.Stage failure(WorkflowOutcome.Stage stage,JobContext job) {
         var r=stage.result();var result=new ToolResultEnvelope(r.toolExecutionId(),r.capabilityId(),r.contractVersion(),r.schemaDigest(),job.scope().boundSystem(),ResultStatus.FAILED,null,List.of(),null,null,r.missingFields(),r.warnings(),ErrorCode.CONTRACT_INVALID,r.traceId(),r.metadata(),null,List.of(),List.of(),List.of(),List.of(),List.of());
-        return new WorkflowOutcome.Stage(stage.stepId(),result,false,0);
+        return new WorkflowOutcome.Stage(stage.stepId(),result,false,0,stage.request(),stage.incident());
     }
 }

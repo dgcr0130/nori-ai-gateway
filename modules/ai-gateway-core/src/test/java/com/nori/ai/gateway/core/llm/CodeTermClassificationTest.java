@@ -69,7 +69,10 @@ class CodeTermClassificationTest {
         for(var client:List.of(legacy,hidden)) {
             assertThat(client.messages.getFirst().content()).isEqualTo("분류 지시");
             assertThat(client.messages.getLast().content().getBytes(StandardCharsets.UTF_8)).isEqualTo(resource("hidden-code-user.json"));
-            assertThat(client.output.schema().getBytes(StandardCharsets.UTF_8)).isEqualTo(resource("hidden-code-schema.json"));
+            var schema=(tools.jackson.databind.node.ObjectNode)SchemaContracts.JSON.readTree(client.output.schema());
+            var item=(tools.jackson.databind.node.ObjectNode)schema.path("properties").path("needs").path("items");
+            ((tools.jackson.databind.node.ObjectNode)item.get("properties")).remove("request");item.set("required",SchemaContracts.JSON.valueToTree(List.of("intent","subject")));
+            assertThat(SchemaContracts.canonicalize(schema.toString())).isEqualTo(SchemaContracts.canonicalize(new String(resource("hidden-code-schema.json"),StandardCharsets.UTF_8)));
         }
         assertThat(hidden.messages).isEqualTo(legacy.messages);assertThat(hidden.output.schema()).isEqualTo(legacy.output.schema());
     }

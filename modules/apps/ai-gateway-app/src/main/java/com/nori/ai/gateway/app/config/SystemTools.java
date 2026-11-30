@@ -13,7 +13,7 @@ public final class SystemTools {
         properties.systems().forEach((id,system) -> {
             var owner = OwnerSystem.valueOf(id);
             for (var tool : system.tools()) result.add(ConfiguredTool.create(owner,tool.id(),tool.description(),ToolKind.BUSINESS,
-                SchemaContracts.JSON.valueToTree(tool.inputSchema()),SchemaContracts.JSON.valueToTree(tool.outputSchema()),tool.requiredPermissions(),tool.timeoutMs()));
+                SchemaContracts.JSON.valueToTree(tool.inputSchema()),SchemaContracts.JSON.valueToTree(tool.outputSchema()),tool.requiredPermissions(),tool.timeoutMs(),tool.authenticatedSelf()));
             for(var tool:builtins(system.apps(),system.repositories(),system.traces()))result.add(ConfiguredTool.create(owner,tool.id(),tool.description(),tool.kind(),
                 tool.input(),tool.output(),List.of(tool.permission()),10000));
         });
@@ -42,6 +42,16 @@ public final class SystemTools {
         for (String key : search ? List.of("targetRef","from","to","q") : List.of("from","to")) {
             var field=fields.putObject(key); field.putArray("type").add("string").add("null");
             field.put("minLength",1).put("maxLength",switch(key){case "targetRef"->64;case "q"->256;default->35;});
+        }
+        for(String key:List.of("service","namespace"))fields.putObject(key).put("type","string").put("minLength",1).put("maxLength",253);
+        if(kind==ToolKind.TRACE)fields.putObject("traceId").put("type","string").put("pattern","^[0-9a-f]{32}$");
+        if(kind==ToolKind.GIT) {
+            fields.putObject("sourceRepo").put("type","string").put("minLength",1).put("maxLength",256);
+            fields.putObject("path").put("type","string").put("minLength",1).put("maxLength",1024);
+            fields.putObject("fromLine").put("type","integer").put("minimum",1).put("maximum",10000000);
+            fields.putObject("toLine").put("type","integer").put("minimum",1).put("maximum",10000000);
+            fields.putObject("expectedCommit").put("type","string").put("pattern","^(?:[0-9a-f]{40}|[0-9a-f]{64})$");
+            fields.putObject("codepointOffset").put("type","integer").put("minimum",0).put("maximum",1048576);
         }
         JsonNode output=SchemaContracts.parse("{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"type\":\"object\"}}},\"required\":[\"items\"],\"additionalProperties\":false}");
         return new Builtin(id,description,kind,permission,input,output);

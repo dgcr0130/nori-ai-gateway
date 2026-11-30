@@ -39,7 +39,12 @@ class GroundedQuestionBudgetTest {
 
     @Test void ordinaryMissingEvidenceRemainsSuccessfulNoEvidence() throws Exception { assertNoEvidence(execute(Case.NO_EVIDENCE)); }
 
-    @Test void wholeParentTooLargeIsSkippedWithoutBecomingAQuestionBudgetError() throws Exception { assertNoEvidence(execute(Case.PARENT_OVERFLOW)); }
+    @Test void wholeParentTooLargePreservesSelectionTruncationWithoutBecomingAQuestionBudgetError() throws Exception {
+        var terminal=execute(Case.PARENT_OVERFLOW);
+        assertThat(terminal.jobStatus()).isEqualTo(JobStatus.PARTIAL);assertThat(terminal.resultStatus()).isEqualTo(ResultStatus.PARTIAL);assertThat(terminal.errorCode()).isNull();
+        assertThat(terminal.resultPayload().get("missingFields")).isEqualTo(List.of("truncatedItems"));
+        assertThat(SchemaContracts.JSON.valueToTree(terminal.resultPayload().get("answer")).path("kind").asString()).isEqualTo("NO_EVIDENCE");
+    }
 
     private void assertNoEvidence(TerminalSpec terminal) {
         assertThat(terminal.jobStatus()).isEqualTo(JobStatus.SUCCEEDED);

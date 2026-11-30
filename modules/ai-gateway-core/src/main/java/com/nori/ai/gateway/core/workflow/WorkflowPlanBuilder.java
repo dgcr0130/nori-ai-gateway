@@ -30,8 +30,10 @@ public final class WorkflowPlanBuilder {
         if(!node.isArray()||node.isEmpty()||node.size()>4)throw new Invalid(List.of("needs"));
         var result=new ArrayList<Classification.Need>();
         for(var value:node){
-            if(!value.isObject()||!Set.copyOf(value.propertyNames()).equals(Set.of("intent","subject"))||!value.path("intent").isString()||(!value.get("subject").isNull()&&!value.get("subject").isString()))throw new Invalid(List.of("needs"));
-            result.add(new Classification.Need(value.get("intent").asString(),value.get("subject").isNull()?null:value.get("subject").asString()));
+            if(!value.isObject()||!Set.of(Set.of("intent","subject"),Set.of("intent","subject","request")).contains(Set.copyOf(value.propertyNames()))||!value.path("intent").isString()||(!value.get("subject").isNull()&&!value.get("subject").isString()))throw new Invalid(List.of("needs"));
+            String request=value.path("request").isString()?value.get("request").asString():null;
+            if(request!=null&&(request.isBlank()||!job.requestInput().maskedQuestion().contains(request)))throw new Invalid(List.of("needs"));
+            result.add(new Classification.Need(value.get("intent").asString(),value.get("subject").isNull()?null:value.get("subject").asString(),request));
         }
         return List.copyOf(result);
     }
@@ -91,7 +93,7 @@ public final class WorkflowPlanBuilder {
         if(definition.taskType()!=ClassificationIntent.taskType(selected))throw new Invalid(List.of("taskType"));
         for(int i=0;i<needs.size();i++){
             var intent=selected.get(i);if(!intent.visible(view))throw new Invalid(List.of("intent"));
-            if(intent.subjectRequired()&&needs.get(i).subject()==null)throw new Invalid(List.of(intent.subjectField()));
+            if(intent.subjectKind()==ClassificationIntent.SubjectKind.SCENARIO_KIND||intent.subjectRequired()&&needs.get(i).subject()==null)throw new Invalid(List.of(intent.subjectField()));
         }
         // 앱에서 전달한 창은 동일 요청의 확인된 이전 턴 후보이며 질문·context가 항상 우선합니다.
         var resolved=resolveWindow(job,()->window.isEmpty()?Optional.empty():Optional.of(window));
@@ -115,10 +117,15 @@ public final class WorkflowPlanBuilder {
         }
         String search=(String)job.classification().getOrDefault("searchQuery",job.requestInput().maskedQuestion());
         for(var need:needs)if(need.subject()!=null&&!search.contains(need.subject()))search+=" "+need.subject();
+        for(var intent:selected)if(!intent.documentKeys().isEmpty())search+=" "+(intent.documentQuery()==null?intent.description():intent.documentQuery());
         String retry=(String)job.classification().getOrDefault("retryQuery",search);
-        var documents=new WorkflowExecutionPlan.DocumentSearch(selected.stream().anyMatch(ClassificationIntent::documentSearch),search,retry);
+        var documents=new WorkflowExecutionPlan.DocumentSearch(selected.stream().anyMatch(ClassificationIntent::documentSearch),search,retry,
+            selected.stream().anyMatch(intent->intent.documentSearch()&&intent.documentKeys().isEmpty())?List.of():
+            selected.stream().filter(ClassificationIntent::documentSearch).map(ClassificationIntent::documentKeys).distinct().toList(),
+            selected.stream().filter(intent->Boolean.TRUE.equals(intent.documentQuoteOverview())).flatMap(intent->intent.documentKeys().stream()).distinct().toList());
         var actual=new WorkflowDefinition(definition.ownerSystem(),definition.taskType(),declarations,definition.answerSource(),definition.defaultWindowLength());
-        return new WorkflowExecutionPlan(actual,new PlanEnvelope(job.jobId(),job.conversationId(),job.requestInput().maskedQuestion(),List.copyOf(targets),actual.taskType(),tools),steps,documents);
+        var requirements=new EvidenceCoverageEvaluator().plan(job.requestInput().maskedQuestion(),needs,selected,tools);
+        return new WorkflowExecutionPlan(actual,new PlanEnvelope(job.jobId(),job.conversationId(),job.requestInput().maskedQuestion(),List.copyOf(targets),actual.taskType(),tools),steps,documents,requirements);
     }
 
 }

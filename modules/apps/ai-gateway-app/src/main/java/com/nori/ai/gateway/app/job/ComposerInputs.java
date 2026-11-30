@@ -32,6 +32,12 @@ final class ComposerInputs {
         var evidence=selected.units().stream().map(u->new ComposerService.EvidenceDigest(u.sourceType(),null,u.observedAt())).toList();
         return new ComposerService.Input(evidence,List.of(),"",List.of(),job.requestInput().maskedQuestion(),List.of(),java.util.Optional.of(selected.json()),history,businessTargets);
     }
+    static ComposerService.Input selected(JobContext job,com.nori.ai.gateway.core.workflow.WorkflowGrounding.Prepared prepared) {
+        var selected=prepared.selected();
+        var evidence=selected.units().stream().map(u->new ComposerService.EvidenceDigest(u.sourceType(),null,u.observedAt())).toList();
+        var coverage=com.nori.ai.gateway.core.workflow.EvidenceCoverageEvaluator.digests(prepared.outcome().coverage());
+        return new ComposerService.Input(evidence,List.of(),"",List.of(),job.requestInput().maskedQuestion(),coverage,java.util.Optional.of(selected.json()),prepared.history(),prepared.businessTargets());
+    }
 
     static ComposerService.Input build(JobContext job, WorkflowOutcome outcome, boolean registryView, CapabilityRegistry registry, ContentSanitizer sanitizer, LogSummarizer summarizer) {
         List<ComposerService.EvidenceDigest> evidence = new ArrayList<>();

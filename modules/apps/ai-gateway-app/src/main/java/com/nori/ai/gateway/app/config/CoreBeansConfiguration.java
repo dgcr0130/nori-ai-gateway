@@ -65,7 +65,10 @@ public class CoreBeansConfiguration {
         return new com.nori.ai.gateway.core.knowledge.DocumentSearch() {
           public Round search(com.nori.ai.gateway.core.scope.VerifiedSystemScope scope,String query,List<String> targets,com.nori.ai.gateway.core.knowledge.SearchSettings settings){return search(scope,query,query,targets,settings);}
           @Override public Round search(com.nori.ai.gateway.core.scope.VerifiedSystemScope scope,String query,String question,List<String> targets,com.nori.ai.gateway.core.knowledge.SearchSettings settings) {
-            return search(scope,query,question,targets,settings,Set.of(),new com.nori.ai.gateway.core.job.CancellationToken());
+            return search(scope,query,question,targets,settings,Set.of());
+          }
+          @Override public Round search(com.nori.ai.gateway.core.scope.VerifiedSystemScope scope,String query,String question,List<String> targets,com.nori.ai.gateway.core.knowledge.SearchSettings settings,Set<String> objectKeys) {
+            return search(scope,query,question,targets,settings,objectKeys,new com.nori.ai.gateway.core.job.CancellationToken());
           }
           @Override public Round search(com.nori.ai.gateway.core.scope.VerifiedSystemScope scope,String query,String question,List<String> targets,com.nori.ai.gateway.core.knowledge.SearchSettings settings,Set<String> objectKeys,com.nori.ai.gateway.core.job.CancellationToken cancellation) {
             var state=space==null?store.searchState(scope):store.searchState(scope,space);
@@ -77,7 +80,7 @@ public class CoreBeansConfiguration {
             for(var vector:vectors)for(float value:vector)if(!Float.isFinite(value))throw new com.nori.ai.gateway.core.port.InferenceClient.EmbeddingFailed(com.nori.ai.gateway.core.port.InferenceClient.FailureReason.EMPTY_RESPONSE,null);
             try(var snapshot=index.retain(scope,state.get().id(),()->store.load(scope,state.get().id()),cancellation)){
                 store.activeIdentity(scope).filter(value->value.id().equals(state.get().id())).ifPresent(value->index.activateCached(scope,value));
-                return execution.executeAdmitted(scope,cancellation,()->index.search(scope,query,question,targets,vectors.getFirst(),vectors.getLast(),settings,state.get()));
+                return execution.executeAdmitted(scope,cancellation,()->index.search(scope,query,question,targets,vectors.getFirst(),vectors.getLast(),settings,state.get(),objectKeys));
             }
           }
         };
@@ -100,7 +103,7 @@ public class CoreBeansConfiguration {
     @Bean com.nori.ai.gateway.core.workflow.WorkflowExecutor coreWorkflowExecutor(CapabilityRegistry registry,PlanValidator validator,ToolDispatcher dispatcher,com.nori.ai.gateway.core.authz.SourceAuthorizationStep authorization,com.nori.ai.gateway.core.expiry.ExpiryCheckpoint expiry,Clock clock,com.nori.ai.gateway.core.cache.ToolResultCache cache,com.nori.ai.gateway.core.blocks.BlockBuilder blocks,com.nori.ai.gateway.core.workflow.WorkflowExecutor.ExecutionRecorder recorder,com.nori.ai.gateway.core.workflow.LogSummarizer summarizer,com.nori.ai.gateway.core.blocks.GeneralQueryHelpBuilder help,com.nori.ai.gateway.core.workflow.EvidenceCoverageEvaluator coverage){return new com.nori.ai.gateway.core.workflow.WorkflowExecutor(registry,validator,dispatcher,authorization,expiry,clock,cache,blocks,recorder,summarizer,help,coverage);}
     @Bean com.nori.ai.gateway.core.authz.SourcePermissionMap sourcePermissionMap(CapabilityRegistry registry){
         var mappings=new java.util.LinkedHashMap<String,com.nori.ai.gateway.core.authz.SourcePermissionMap.Entry>();
-        for(var tool:registry.all())if(!tool.requiredPermission().isEmpty())mappings.put(tool.sourceAllowlistRef(),new com.nori.ai.gateway.core.authz.SourcePermissionMap.Entry(Set.copyOf(tool.requiredPermission()),false));
+        for(var tool:registry.all())if(!tool.requiredPermission().isEmpty()||tool.authenticatedSelfRead())mappings.put(tool.sourceAllowlistRef(),new com.nori.ai.gateway.core.authz.SourcePermissionMap.Entry(Set.copyOf(tool.requiredPermission()),false,tool.authenticatedSelfRead()));
         return new com.nori.ai.gateway.core.authz.SourcePermissionMap(mappings);
     }
     @Bean com.nori.ai.gateway.core.authz.SourceAuthorizationStep sourceAuthorizationStep(com.nori.ai.gateway.core.authz.SourcePermissionMap permissions,Optional<com.nori.ai.gateway.app.hooks.SeamRegistry> seams){

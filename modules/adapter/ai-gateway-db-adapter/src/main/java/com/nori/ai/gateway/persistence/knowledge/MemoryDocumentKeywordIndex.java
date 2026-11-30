@@ -137,11 +137,14 @@ public final class MemoryDocumentKeywordIndex implements DocumentKeywordIndex, S
         return search(scope,query,query,targets,vector,vector,settings,current);
     }
     public DocumentSearch.Round search(VerifiedSystemScope scope,String query,String question,List<String> targets,float[] vector,float[] questionVector,SearchSettings settings,DocumentCorpus.Bundle current) {
+        return search(scope,query,question,targets,vector,questionVector,settings,current,Set.of());
+    }
+    public DocumentSearch.Round search(VerifiedSystemScope scope,String query,String question,List<String> targets,float[] vector,float[] questionVector,SearchSettings settings,DocumentCorpus.Bundle current,Set<String> objectKeys) {
         try(var snapshot=acquire(scope,current.id())) {
-            return searchSnapshot(scope,query,question,targets,vector,questionVector,settings,current,snapshot);
+            return searchSnapshot(scope,query,question,targets,vector,questionVector,settings,current,objectKeys,snapshot);
         }
     }
-    private DocumentSearch.Round searchSnapshot(VerifiedSystemScope scope,String query,String question,List<String> targets,float[] vector,float[] questionVector,SearchSettings settings,DocumentCorpus.Bundle current,Snapshot snapshot) {
+    private DocumentSearch.Round searchSnapshot(VerifiedSystemScope scope,String query,String question,List<String> targets,float[] vector,float[] questionVector,SearchSettings settings,DocumentCorpus.Bundle current,Set<String> objectKeys,Snapshot snapshot) {
         final MemorySet memory;
         synchronized(this){memory=snapshots.get(key(scope.boundSystem().name(),snapshot.bundle().id()));}
         if(!Objects.equals(memory.bundle.space(),current.space())||memory.bundle.dimension()!=current.dimension())throw new IllegalStateException("검색 벡터 공간이 일치하지 않습니다");
@@ -151,7 +154,7 @@ public final class MemoryDocumentKeywordIndex implements DocumentKeywordIndex, S
         var available=current.documents().stream().filter(d->d.issues().isEmpty()&&scope.perm().containsAll(d.permissions())).map(d->d.bucket()+"\u0000"+d.objectKey()+"\u0000"+d.revision()).collect(java.util.stream.Collectors.toSet());
         var allowed=memory.hits.values().stream().filter(h->scope.perm().containsAll(h.permissions()))
             .filter(h->current.space()==null||available.contains(h.child().location().bucket()+"\u0000"+h.child().location().objectKey()+"\u0000"+h.child().location().revision()))
-            .sorted(RankFusion.ORDER).toList();
+            .filter(h->objectKeys.isEmpty()||objectKeys.contains(h.child().location().objectKey())).sorted(RankFusion.ORDER).toList();
         var cosine=new HashMap<UUID,Double>();for(var hit:allowed){if(Thread.currentThread().isInterrupted())throw new IllegalStateException("검색이 취소되었습니다");cosine.put(hit.child().id(),cosine(vector,hit.child().embedding()));}
         var semantic=allowed.stream().filter(h->cosine.get(h.child().id())>=settings.minSemanticCosine())
             .sorted(Comparator.<DocumentSearch.Hit>comparingDouble(h->cosine.get(h.child().id())).reversed().thenComparing(RankFusion.ORDER)).limit(settings.semanticCandidates()).toList();

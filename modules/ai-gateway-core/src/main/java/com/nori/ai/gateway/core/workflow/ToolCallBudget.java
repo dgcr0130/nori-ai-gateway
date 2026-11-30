@@ -30,6 +30,8 @@ public final class ToolCallBudget {
         total++; perTool.put(capabilityId, same + 1);
         return true;
     }
+    /** 후속 후보가 한도 밖이면 계획을 불필요하게 늘리지 않습니다. 실제 소비는 dispatcher 직전입니다. */
+    public boolean available(String capabilityId){return total<totalLimit&&perTool.getOrDefault(capabilityId,0)<sameToolLimit;}
 
     /** 하이브리드 세 경로는 이 메서드의 한 호출로 셉니다. */
     public boolean tryAcquireDocumentSearch(){

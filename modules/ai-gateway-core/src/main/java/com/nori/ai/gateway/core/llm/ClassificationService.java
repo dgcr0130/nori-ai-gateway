@@ -57,7 +57,7 @@ public final class ClassificationService {
             }else try{
                 if(references.isEmpty())result=decode(completed.content(),request,context,history);
                 else {
-                    var projected=CitedHistoryContext.decode(baseOutput,request.input().maskedQuestion(),references,
+                    var projected=CitedHistoryContext.decode(ClassificationOutputSchema.compatible(baseOutput),request.input().maskedQuestion(),references,
                         request.input().selectedResourceRefs().stream().map(ResourceRef::ref).collect(java.util.stream.Collectors.toSet()),completed.content());
                     result=decode(projected.classificationJson(),request,context,history);
                     if(result instanceof Classified classified) {
@@ -115,14 +115,18 @@ public final class ClassificationService {
         var needs=new ArrayList<Classification.Need>();var selected=new ArrayList<ClassificationIntent>();
         var targets=new LinkedHashSet<ResourceRef>();var missing=new LinkedHashSet<String>();
         for(var value:values){
-            keys(value,Set.of("intent","subject"));String id=string(value.get("intent"),128);
+            // 저장된 구 응답은 읽되 새 응답의 요구 문구는 반드시 현재 질문의 원문 구간이어야 합니다.
+            boolean hasRequest=value.has("request");keys(value,hasRequest?Set.of("intent","subject","request"):Set.of("intent","subject"));String id=string(value.get("intent"),128);
+            String requestText=hasRequest?string(value.get("request"),1000):null;
+            if(requestText!=null&&!request.input().maskedQuestion().contains(requestText))throw invalid(LlmDiagnostic.CLASSIFY_SHAPE);
             var intent=visible.stream().filter(i->i.id().equals(id)).findFirst().orElseThrow(()->invalid(LlmDiagnostic.CLASSIFY_TOOL));
             String subject=value.get("subject").isNull()?null:string(value.get("subject"),256);
+            if(subject!=null&&intent.toolIds().stream().map(context.tools()::find).flatMap(Optional::stream).anyMatch(com.nori.ai.gateway.core.registry.CapabilityManifest::authenticatedSelfRead))throw invalid(LlmDiagnostic.CLASSIFY_TARGET);
             boolean codeTerm=intent.subjectKind()==ClassificationIntent.SubjectKind.CODE_TERM;
             if(subject!=null&&!(codeTerm?candidates:eqpCandidates).contains(subject))throw invalid(LlmDiagnostic.CLASSIFY_TARGET);
-            if(intent.subjectRequired()&&subject==null)missing.add(intent.subjectField());
+            if(intent.subjectKind()==ClassificationIntent.SubjectKind.SCENARIO_KIND||intent.subjectRequired()&&subject==null)missing.add(intent.subjectField());
             if(!codeTerm&&subject!=null&&(intent.subjectRequired()||intent.documentSearch()))targets.add(new ResourceRef("EQP",subject));
-            needs.add(new Classification.Need(id,subject));selected.add(intent);
+            needs.add(new Classification.Need(id,subject,requestText));selected.add(intent);
         }
         if(!missing.isEmpty()){observer.diagnostic(request.jobId(),CallType.CLASSIFY,LlmDiagnostic.CLASSIFY_MISSING_INPUT);return new Rejected(ErrorCode.PLAN_INVALID,1,List.copyOf(missing));}
         String search=request.input().maskedQuestion();for(var need:needs)if(need.subject()!=null&&!search.contains(need.subject()))search+=" "+need.subject();

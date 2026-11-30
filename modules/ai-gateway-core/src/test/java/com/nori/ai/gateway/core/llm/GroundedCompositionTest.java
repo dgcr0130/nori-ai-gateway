@@ -13,6 +13,52 @@ import static com.nori.ai.gateway.core.llm.LlmTestSupport.*;
 import static org.assertj.core.api.Assertions.*;
 
 class GroundedCompositionTest {
+    @Test void closureGroundedDocumentConditionSurvivesEvenWhenAnotherSourceHasCollectionGaps() {
+        String text="오류가 없으면 다음 단계를 진행합니다.";
+        var doc=new EvidenceUnit("DOCUMENT","p",SchemaContracts.JSON.createObjectNode(),"모델 배포 절차",text,List.of("READ"),"SUCCESS",null,List.of(),SchemaContracts.JSON.createObjectNode(),List.of(),List.of());
+        var units=List.of(doc,unit("CLN_001 OFFLINE","asset.snapshot","PARTIAL").withStepId("call-1"));
+        var coverage=List.of(new ComposerService.CoverageDigest("r1: 모델 배포 절차","COLLECTED",List.of("documents-1"),List.of()),new ComposerService.CoverageDigest("r2: 오류 모두","COLLECTED",List.of("call-1"),List.of("UNVERIFIED_RANGES")));
+        var result=service(rows(row(text,"e1")),CODEPOINTS).compose(job("모델 배포 절차와 오류 모두"),new ComposerService.Input(List.of(),List.of(),"",List.of(),"모델 배포 절차와 오류 모두",coverage,Optional.of(EvidenceSelection.json(units)),Optional.empty(),List.of()));
+        assertThat(result.answer().orElseThrow().sentences()).containsExactly(new GroundedAnswer.Sentence(text,List.of(1)));
+        assertThat(result.answer().orElseThrow().text()).contains(text);
+    }
+    @Test void closureFitsAndComposeShareTheExactCoverageMetadataBoundaryAndAcceptOldSelectedJson() {
+        var units=List.of(unit("CLN_001 OFFLINE","asset.snapshot","SUCCESS").withStepId("call-1"));var history=Optional.of(new ClassificationService.HistoryPair("앞선 질문","앞선 답변"));
+        var policy=TokenBudgetPolicy.current();
+        var base=List.of(new ComposerService.CoverageDigest("r1: 상태","COLLECTED",List.of("call-1"),List.of("")));
+        int padding=policy.evidenceTokens()-GroundedFacts.data("CLN_001 상태",units,history,base).length();assertThat(padding).isPositive();
+        var coverage=List.of(new ComposerService.CoverageDigest("r1: 상태","COLLECTED",List.of("call-1"),List.of("x".repeat(padding))));
+        var service=service(rows(row("CLN_001 OFFLINE","e1")),CODEPOINTS);var job=job("CLN_001 상태");
+        assertThat(service.fitsGrounded(job,units,history,coverage)).isTrue();
+        var result=service.compose(job,new ComposerService.Input(List.of(),List.of(),"",List.of(),"CLN_001 상태",coverage,Optional.of(EvidenceSelection.json(units)),history,List.of("CLN_001")));
+        assertThat(result.calls()).isOne();assertThat(sent.getFirst().getLast().content()).isEqualTo(GroundedFacts.data("CLN_001 상태",units,history,coverage));
+        var over=List.of(new ComposerService.CoverageDigest("r1: 상태","COLLECTED",List.of("call-1"),List.of("x".repeat(padding+1))));
+        assertThat(service.fitsGrounded(job,units,history,over)).isFalse();
+        assertThat(service.compose(job,new ComposerService.Input(List.of(),List.of(),"",List.of(),"CLN_001 상태",over,Optional.of(EvidenceSelection.json(units)),history,List.of("CLN_001"))).outcome()).isEqualTo(ComposerOutcome.INPUT_BUDGET_EXCEEDED);
+        assertThat(sent).hasSize(1);
+        String old="{\"evidence\":[{\"id\":\"e1\",\"number\":1,\"sourceType\":\"SYSTEM\",\"parentKey\":null,\"location\":{\"ref\":\"CLN_001\",\"toolId\":\"asset.snapshot\"},\"header\":\"\",\"body\":\"CLN_001 OFFLINE\",\"permissions\":[\"READ\"],\"status\":\"SUCCESS\",\"observedAt\":null,\"missingFields\":[],\"retentionMeta\":{},\"warnings\":[],\"childLocations\":[],\"values\":null}]}";
+        old=com.nori.ai.gateway.core.evidence.EvidenceJson.write(SchemaContracts.JSON.readTree(old));
+        var legacy=service(rows(row("CLN_001 OFFLINE","e1")),CODEPOINTS).compose(job,new ComposerService.Input(List.of(),List.of(),"",List.of(),"CLN_001 상태",List.of(),Optional.of(old),Optional.empty(),List.of("CLN_001")));
+        assertThat(legacy.calls()).isOne();assertThat(legacy.answer().orElseThrow().sentences()).hasSize(1);
+    }
+    @Test void selectedCoverageAndRetentionReachModelAndAnOverclaimCannotEraseTheOtherValidSentence() {
+        var unit=unit("CLN_001 OFFLINE 전체 오류 없음","asset.snapshot","PARTIAL").withStepId("call-1");
+        var coverage=List.of(new ComposerService.CoverageDigest("r1: CLN_001 상태","COLLECTED",List.of("call-1"),List.of("UNVERIFIED_RANGES")));
+        var input=new ComposerService.Input(List.of(),List.of(),"",List.of(),"CLN_001 상태",coverage,Optional.of(EvidenceSelection.json(List.of(unit))),Optional.empty(),List.of("CLN_001"));
+        var result=service(rows(row("CLN_001 OFFLINE","e1"),row("전체 오류 없음","e1")),CODEPOINTS).compose(job("CLN_001 상태"),input);
+        assertThat(result.answer().orElseThrow().text()).contains("CLN_001 OFFLINE").doesNotContain("전체 오류 없음");
+        assertThat(result.answer().orElseThrow().kind()).isEqualTo("PARTIAL");
+        var data=SchemaContracts.JSON.readTree(sent.getFirst().getLast().content());
+        assertThat(data.path("coverage").get(0).path("missingItems").toString()).contains("UNVERIFIED_RANGES");
+        assertThat(data.path("facts").get(0).propertyNames()).contains("warnings","retentionMeta","missingFields","stepId");
+    }
+    @Test void removingOneInvalidSentenceRetainsTheOtherWithItsOriginalSparseNumber() {
+        var units=List.of(unit("CLN_001 OFFLINE","asset.snapshot","SUCCESS"),unit("CLN_001 DOWN","asset.snapshot","SUCCESS"));
+        var result=compose(rows(row("CLN_001 999999","e1"),row("CLN_001 DOWN","e2")),units);
+        assertThat(result.answer().orElseThrow().sentences()).containsExactly(new GroundedAnswer.Sentence("CLN_001 DOWN",List.of(2)));
+        assertThat(result.answer().orElseThrow().citations()).extracting(GroundedAnswer.Citation::number).containsExactly(2);
+        assertThat(result.answer().orElseThrow().text()).contains("CLN_001 DOWN[2]").doesNotContain("999999");
+    }
     final List<StructuredOutput> constraints=new ArrayList<>();
     final List<List<ChatMessage>> sent=new ArrayList<>();
     final List<LlmDiagnostic> diagnostics=new ArrayList<>();
@@ -72,7 +118,7 @@ class GroundedCompositionTest {
         var data=SchemaContracts.JSON.readTree(sent.getFirst().getLast().content());
         assertThat(data.propertyNames()).containsExactlyInAnyOrder("question","facts","history");assertThat(data.path("question").asString()).isEqualTo("마스킹된 질문");
         assertThat(data.path("history")).isEqualTo(SchemaContracts.JSON.valueToTree(List.of(history.orElseThrow())));
-        var fact=data.path("facts").get(0);assertThat(fact.propertyNames()).containsExactlyInAnyOrder("id","sourceType","status","observedAt","missingFields","text");
+        var fact=data.path("facts").get(0);assertThat(fact.propertyNames()).containsExactlyInAnyOrder("id","sourceType","status","observedAt","missingFields","retentionMeta","warnings","text");
         assertThat(fact.path("id").asString()).isEqualTo("e1");assertThat(fact.path("sourceType").asString()).isEqualTo("SYSTEM");assertThat(fact.path("status").asString()).isEqualTo("SUCCESS");
         assertThat(fact.path("observedAt").asString()).isEqualTo("2026-11-24 10:37:32 (KST)");assertThat(fact.path("missingFields")).isEmpty();
         assertThat(fact.path("text").asString()).isEqualTo(TABLE.replace("2026-04-28T05:02:28.248019Z","2026-04-28 14:02:28 (KST)"));
@@ -87,7 +133,7 @@ class GroundedCompositionTest {
     @Test void codeFactsCarryRepositoryAndFilePathSoSnippetOwnersAreKnown() {
         var code=FactCheckTest.git("gateway/adapter/tc-gateway-db-adapter/src/main/java/com/nori/tc/gateway/adapters/db/GatewayEquipmentService.java"," * <p>- EquipmentContextProfileProvider: 설비 프로파일 조회</p>\n");
         compose(rows(),List.of(code));var fact=SchemaContracts.JSON.readTree(sent.getFirst().getLast().content()).path("facts").get(0);
-        assertThat(fact.propertyNames()).containsExactlyInAnyOrder("id","sourceType","status","observedAt","missingFields","sourceRepo","path","text");
+        assertThat(fact.propertyNames()).containsExactlyInAnyOrder("id","sourceType","status","observedAt","missingFields","retentionMeta","warnings","sourceRepo","path","text");
         assertThat(fact.path("sourceRepo").asString()).isEqualTo("nori-tc-gateway");
         assertThat(fact.path("path").asString()).isEqualTo("gateway/adapter/tc-gateway-db-adapter/src/main/java/com/nori/tc/gateway/adapters/db/GatewayEquipmentService.java");
         assertThat(fact.path("text").asString()).isEqualTo(code.body());

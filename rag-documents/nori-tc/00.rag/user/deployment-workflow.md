@@ -7,6 +7,24 @@
 관련문서: 00.rag/user/equipment-model-parameter-and-jar-update.md
 ```
 
+## 모델 서버 배포 절차 개요
+```rag-meta
+확인일: 2026-11-26
+원천: nori-tc-ui-front/src/features/deploy/components/DeployRegisterPanel.tsx @ 49f938b37624 ; 대상 선택·설정·생성 L400~704 L1029~1257
+원천: nori-tc-ui-front/src/features/deploy/components/DeployRegisterScenarioModal.tsx @ 49f938b37624 ; 시나리오 확인·생성 L41~244
+원천: nori-tc-ui-front/src/features/deploy/components/DeployMonitorPanel.tsx @ 49f938b37624 ; 실행·상세 메뉴 L620~635 L934~996
+원천: nori-tc-ui-front/src/features/deploy/components/DeployMonitorViewModal.tsx @ 49f938b37624 ; 대상별 상태·오류 L229~386
+원천: nori-tc-exec/docs/scripts/manual-permission-catalog.json @ f1d5e0a8e727 ; 조회·사전 검토·생성·실행 권한 L51~104
+```
+
+서버 배포는 DEPLOY_READ로 「배포」→「등록」의 「대상 설비 조회」에서 「조회」하고 설비 체크→「선택에 추가」로 시작한다. 「설정 및 배포」 값을 확인해 「배포」를 누른다.
+
+DEPLOY_PREVIEW로 「시나리오 선택」의 대상·변경·권장 사유·단계를 확인하고 후보 선택 후 DEPLOY_WRITE로 「선택한 시나리오로 Deploy」를 누른다. 생성 번호·상태를 확인한다.
+
+READY인 「SERVER」 줄을 DEPLOY_ACTION으로 오른쪽 클릭→「Deploy」한다. 「View」의 「대상별 진행 현황」에서 결과·현재 Step·오류 요약을 읽고 완료는 「배포 이력」의 COMPLETED·PARTIAL_FAILED·FAILED·CANCELED로 확인한다.
+
+실패 시 배포 번호·설비·단계·오류를 담당자에게 전달한다. 「LOCAL」의 「Deploy」는 로컬 복제이며 필수 선행 단계가 아니다.
+
 ## 배포 화면에서 필요한 작업 권한 확인하기
 ```rag-meta
 원천: nori-tc-ui-front/src/app/Router.tsx @ 9fe69a75dcd3 ; 배포 진입 L103~105

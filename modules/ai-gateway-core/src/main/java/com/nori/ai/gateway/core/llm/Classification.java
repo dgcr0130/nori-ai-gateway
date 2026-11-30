@@ -5,7 +5,10 @@ import tools.jackson.databind.JsonNode;
 import java.util.*;
 /** 한 번 분류한 질문 계획이며 시스템·권한·조회 주소를 모델 출력에서 받지 않습니다. */
 public record Classification(TaskType taskType,List<ToolCall> toolCalls,List<ResourceRef> targets,Map<String,String> timeWindow,String searchQuery,String retryQuery,Optional<CitedHistoryContext.Bound> historyReference,List<Need> needs) {
-    public record Need(String intent,String subject){public Need{Objects.requireNonNull(intent);}}
+    public record Need(String intent,String subject,String request){
+        public Need(String intent,String subject){this(intent,subject,null);}
+        public Need{Objects.requireNonNull(intent);}
+    }
     public Classification(TaskType task,List<ToolCall> calls,List<ResourceRef> targets,Map<String,String> window,String search,String retry,Optional<CitedHistoryContext.Bound> history){this(task,calls,targets,window,search,retry,history,List.of());}
     public Classification(TaskType task,List<ToolCall> calls,List<ResourceRef> targets,Map<String,String> window,String search,String retry){this(task,calls,targets,window,search,retry,Optional.empty());}
     public record ToolCall(String toolId,JsonNode arguments){public ToolCall{Objects.requireNonNull(toolId);arguments=arguments.deepCopy();}@Override public JsonNode arguments(){return arguments.deepCopy();}}

@@ -39,7 +39,7 @@ class ClassificationWireV3TokenBudgetTest {
         String eqp = "설비\"경계\\" + "가".repeat(54) + "EQP0";
         assertThat(eqp.codePointCount(0, eqp.length())).isEqualTo(64);
         var wire=SchemaContracts.JSON.createObjectNode();var needs=wire.putArray("needs");
-        for(int i=0;i<4;i++)needs.addObject().put("intent","document").put("subject",eqp);
+        for(int i=0;i<4;i++)needs.addObject().put("intent","document").put("subject",eqp).put("request","원인과 정상 절차 비교");
         String content = wire.toString();
         assertThat(content).contains("\\\"", "\\\\");
         var policy = TokenBudgetPolicy.current();

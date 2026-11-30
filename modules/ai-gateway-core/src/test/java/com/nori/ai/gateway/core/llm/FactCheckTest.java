@@ -10,7 +10,28 @@ import static org.assertj.core.api.Assertions.*;
 
 /** 근거 작성 전용 검사이며 피드백 문서의 SentenceEvidenceCheck 계약은 변경하지 않습니다. */
 class FactCheckTest {
+    @Test void structuredChildStateRetainsSourceOwnerAndRejectsEquipmentPortOrDroppedOwner() throws Exception {
+        final List<EvidenceUnit> units;
+        try(var input=getClass().getResourceAsStream("/fixtures/requirement-coverage/saved-registration.json")) {
+            units=SchemaContracts.JSON.<List<EvidenceUnit>>readValue(input,new tools.jackson.core.type.TypeReference<List<EvidenceUnit>>(){}).stream().map(u->u.withStepId("call-1")).toList();
+        }
+        assertThat(run(rows(row("ETC_001 [등록 모델] 상태(status): DEPRECATED","e3")),units,List.of("ETC_001")).sentences()).hasSize(1);
+        for(String text:List.of("ETC_001 상태(status): DEPRECATED","ETC_001 [설비 포트] 상태(status): DEPRECATED","ETC_001 [등록 모델] [설비 포트] 상태(status): DEPRECATED","ETC_001 [등록 모델 상태(status): DEPRECATED","ETC_001 [등록 모델] 상태(status): DEPRECATEDLY"))
+            assertThat(run(rows(row(text,"e3")),units,List.of("ETC_001")).sentences()).isEmpty();
+        assertThat(run(rows(row("ETC_001 [등록 모델] 상태(status): DOWN","e3")),units,List.of("ETC_001")).sentences()).isEmpty();
+        assertThat(run(rows(row("ETC_001 [설비 포트] 포트 상태(portState): DOWN","e13")),units,List.of("ETC_001")).sentences()).hasSize(1);
+    }
     static final String FALLBACK="확인된 조회 결과를 문장으로 정리하지 못했습니다. 필요한 항목을 구체적으로 지정해 다시 질문해 주세요.";
+    @Test void serverBoundFlowChildIsAcceptedAndSwappedTargetIsRejected() {
+        String body="CLN_001 모델 Flow: WF";
+        var location=SchemaContracts.JSON.createObjectNode().put("toolId","tc.model.flows").put("ref","CLN_001:model:19:flow:31").put("observedAt","2026-11-24T01:37:32Z").put("boundSubject","CLN_001").put("boundSubjectKind","EQP");
+        var source=new EvidenceUnit("SYSTEM",null,location,"",body,List.of("READ"),"SUCCESS","2026-11-24T01:37:32Z",List.of(),SchemaContracts.JSON.createObjectNode(),List.of(),List.of()).withValues(SchemaContracts.JSON.createObjectNode().put("eqpId","CLN_001")).withStepId("call-1");
+        assertThat(run(rows(row(body,"e1")),List.of(source),List.of("CLN_001")).sentences()).hasSize(1);
+        assertThat(run(rows(row(body,"e1")),List.of(source.withValues(SchemaContracts.JSON.createObjectNode().put("eqpId","OTHER_001"))),List.of("CLN_001")).sentences()).isEmpty();
+        var unbound=location.deepCopy();((tools.jackson.databind.node.ObjectNode)unbound).remove("boundSubject");
+        var missing=new EvidenceUnit(source.sourceType(),null,unbound,"",body,source.permissions(),source.status(),source.observedAt(),source.missingFields(),source.retentionMeta(),source.warnings(),source.childLocations()).withValues(source.values()).withStepId("call-1");
+        assertThat(run(rows(row(body,"e1")),List.of(missing),List.of("CLN_001")).sentences()).isEmpty();
+    }
     final SearchLanguage language=text->List.of("건","명","연결","설비","상태","생성","일시").stream().filter(text::contains)
         .map(term->new SearchLanguage.Term(term,"NNG")).toList();
     final FactCheck check=new FactCheck(language);

@@ -28,7 +28,7 @@ public final class ToolResultContractValidator {
                     && optionalRef(e.deploymentRef(), manifest.ownerSystem()) && e.actorAccessScope() != null && e.observedAt() != null);
         }
         if (valid && result.status() == ResultStatus.FAILED) valid = result.errorCode() != null;
-        if (valid && result.status() == ResultStatus.PARTIAL) valid = !result.missingFields().isEmpty() || !result.metadata().missingRanges().isEmpty();
+        if (valid && result.status() == ResultStatus.PARTIAL) valid = !result.missingFields().isEmpty() || !result.metadata().missingRanges().isEmpty() || !result.metadata().unverifiedRanges().isEmpty() || result.metadata().truncated();
         if (valid && Set.of(ResultStatus.DENIED, ResultStatus.UNSUPPORTED, ResultStatus.FAILED, ResultStatus.SOURCE_UNAVAILABLE, ResultStatus.TIMEOUT).contains(result.status()))
             valid = result.blocks().isEmpty() && result.claims().isEmpty() && result.evidence().isEmpty() && result.citations().isEmpty()
                 && result.composerInputs().isEmpty() && result.dataRef() == null && result.evidenceRefs().isEmpty();

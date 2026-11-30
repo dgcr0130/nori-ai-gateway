@@ -17,9 +17,15 @@ public interface DocumentSearch {
     }
     Round search(VerifiedSystemScope scope,String query,List<String> targets,SearchSettings settings);
     default Round search(VerifiedSystemScope scope,String query,String question,List<String> targets,SearchSettings settings,Set<String> objectKeys,com.nori.ai.gateway.core.job.CancellationToken cancellation) {
-        return search(scope,query,question,targets,settings);
+        return search(scope,query,question,targets,settings,objectKeys);
     }
     default Round search(VerifiedSystemScope scope,String query,String question,List<String> targets,SearchSettings settings) {
         return search(scope,query,targets,settings);
+    }
+    default Round search(VerifiedSystemScope scope,String query,String question,List<String> targets,SearchSettings settings,Set<String> objectKeys) {
+        var round=search(scope,query,question,targets,settings);
+        if(objectKeys.isEmpty())return round;
+        java.util.function.Predicate<Hit> allowed=hit->objectKeys.contains(hit.child().location().objectKey());
+        return new Round(round.semantic().stream().filter(allowed).toList(),round.keyword().stream().filter(allowed).toList(),round.identifier().stream().filter(allowed).toList(),round.verified().stream().filter(answer->answer.parents().stream().allMatch(allowed)).toList());
     }
 }

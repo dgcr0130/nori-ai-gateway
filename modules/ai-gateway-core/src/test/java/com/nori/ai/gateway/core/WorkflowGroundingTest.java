@@ -13,6 +13,15 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.assertj.core.api.Assertions.*;
 
 class WorkflowGroundingTest {
+    @Test void refreshDoesNotKeepAnEvidenceUnitAfterItsRequiredPermissionIsRemoved() {
+        var unit=new EvidenceUnit("SYSTEM",null,SchemaContracts.JSON.createObjectNode().put("ref","EQP-001"),"","EQP-001 상태 T3",List.of("EQP_READ"),"SUCCESS",DomainFixtures.NOW.toString(),List.of(),SchemaContracts.JSON.createObjectNode(),List.of(),List.of()).withStepId("call-1");
+        var fixture=fixture(TaskType.LIVE_QUERY,"설비 상태 T3",(s,q,t,p)->{throw new AssertionError();},List.of(unit));
+        var prepared=fixture.grounding.prepare(fixture.job,fixture.plan,empty(),new ToolCallBudget());assertThat(prepared.selected().units()).hasSize(1);
+        var current=DomainFixtures.scope(com.nori.ai.gateway.core.scope.OwnerSystem.TC,Set.of());
+        var revoked=new JobContext(fixture.job.jobId(),fixture.job.conversationId(),current,fixture.job.delegation(),fixture.job.cancellation(),fixture.job.inferenceMode(),fixture.job.classification(),fixture.job.requestInput());
+        var refreshed=fixture.grounding.refresh(revoked,prepared);
+        assertThat(refreshed.selected().units()).isEmpty();assertThat(refreshed.selected().truncatedItems()).isTrue();assertThat(refreshed.sufficient()).isFalse();
+    }
     record Fixture(WorkflowGrounding grounding,JobContext job,WorkflowExecutionPlan plan) {}
     Fixture fixture(TaskType task,String question,DocumentSearch search,List<EvidenceUnit> units) {
         return fixture(task,question,search,units,null);

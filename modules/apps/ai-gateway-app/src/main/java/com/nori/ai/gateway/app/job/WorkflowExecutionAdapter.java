@@ -66,6 +66,7 @@ public final class WorkflowExecutionAdapter implements com.nori.ai.gateway.core.
         if(prepared!=null) {
             if(prepared.sufficient()&&job.inferenceMode()==InferenceMode.ENABLED&&outcome.rejection().isEmpty()&&pauses.isPresent())pauses.get().hit(com.nori.ai.gateway.app.hooks.PausePointRegistry.Point.BEFORE_COMPOSER,job.jobId());
             prepared=grounding.orElseThrow().refresh(job,prepared);
+            outcome=prepared.outcome();
         }
         var spec=composeAndAssemble(job,definition,outcome,prepared);
         if(prepared!=null)spec=groundedStatus(job,spec,prepared);
@@ -84,7 +85,7 @@ public final class WorkflowExecutionAdapter implements com.nori.ai.gateway.core.
             return assembler.assembleAnswer(outcome,service.observations(job,ComposerInputs.selected(job,prepared)),job.inferenceMode());
         }
         if(prepared==null&&pauses.isPresent())pauses.get().hit(com.nori.ai.gateway.app.hooks.PausePointRegistry.Point.BEFORE_COMPOSER,job.jobId());
-        var input=prepared==null?ComposerInputs.build(job,outcome,definition.answerSource()==WorkflowDefinition.AnswerSource.REGISTRY_VIEW,registry,sanitizer,logSummarizer):ComposerInputs.selected(job,prepared.selected(),prepared.history(),prepared.businessTargets());
+        var input=prepared==null?ComposerInputs.build(job,outcome,definition.answerSource()==WorkflowDefinition.AnswerSource.REGISTRY_VIEW,registry,sanitizer,logSummarizer):ComposerInputs.selected(job,prepared);
         body(System.getLogger(getClass().getName()),INFO,"COMPOSER_INPUT",SchemaContracts.JSON.writeValueAsString(input),"jobId",job.jobId());
         var composed=service.compose(job,input);
         body(System.getLogger(getClass().getName()),INFO,"COMPOSER_OUTPUT",SchemaContracts.JSON.writeValueAsString(composed),"jobId",job.jobId());
@@ -112,11 +113,12 @@ public final class WorkflowExecutionAdapter implements com.nori.ai.gateway.core.
         for(Object value:(List<?>)payload.getOrDefault("toolSummary",List.of())) {
             var row=new LinkedHashMap<>(object(value));var stage=prepared.outcome().stages().stream().filter(s->s.stepId().equals(row.get("stepId"))).findFirst().orElseThrow();var r=stage.result();
             var manifest=registry.find(job.scope(),r.capabilityId()).orElse(null);row.put("permissions",grounding.map(g->g.permissions(job,r.capabilityId())).orElseGet(()->manifest==null?List.of():manifest.requiredPermission()));row.put("warnings",r.warnings());
-            row.put("retentionMeta",Map.of("missingRanges",r.metadata()==null?List.of():r.metadata().missingRanges(),"unverifiedRanges",r.metadata()==null?List.of():r.metadata().unverifiedRanges()));summary.add(row);
+            row.put("retentionMeta",Map.of("missingRanges",r.metadata()==null?List.of():r.metadata().missingRanges(),"unverifiedRanges",r.metadata()==null?List.of():r.metadata().unverifiedRanges(),"sourceCoverage",r.metadata()==null?List.of():r.metadata().sourceCoverage(),"truncated",r.metadata()!=null&&r.metadata().truncated()));summary.add(row);
         }
         payload.put("toolSummary",summary);payload.put("status",status.name());
         var jobStatus=status==ResultStatus.PARTIAL?JobStatus.PARTIAL:Set.of(ResultStatus.FAILED,ResultStatus.DENIED,ResultStatus.SOURCE_UNAVAILABLE).contains(status)?JobStatus.FAILED:JobStatus.SUCCEEDED;
-        return new TerminalSpec(jobStatus,status,spec.errorCode(),jobStatus==JobStatus.PARTIAL?"job.partial":jobStatus==JobStatus.FAILED?"job.failed":"job.completed",spec.externalSuppressed(),payload,spec.resultSourceDeps(),spec.terminalCause());
+        var result=new TerminalSpec(jobStatus,status,spec.errorCode(),jobStatus==JobStatus.PARTIAL?"job.partial":jobStatus==JobStatus.FAILED?"job.failed":"job.completed",spec.externalSuppressed(),payload,spec.resultSourceDeps(),spec.terminalCause());
+        return new EvidenceCoverageEvaluator().complete(result,prepared.outcome().coverage(),prepared.selected().units());
     }
     private TerminalSpec complete(JobContext job,TerminalSpec initial,WorkflowOutcome outcome,Map<String,Object> window,Map<String,Object> inputContext) {
         return complete(job,initial,outcome,window,inputContext,List.of());
