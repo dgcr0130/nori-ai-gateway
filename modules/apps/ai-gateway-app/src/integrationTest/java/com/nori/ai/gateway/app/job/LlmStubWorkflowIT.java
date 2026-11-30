@@ -100,9 +100,20 @@ class LlmStubWorkflowIT extends LlmStubSupport {
 
     @Test @Tag("AC-43-COMP") void oversizedSourceUnitsLeaveNoComposerCallAndNoFallbackSentence() throws Exception {
         var server = context.getBean(WorkflowSourceFixture.Server.class);
-        // 추적 결과의 span 이름은 축소 4단계(outputSchema 필수 필드)에도 남는 Tool 결과다.
-        server.traceVersions = List.of("image-tag"); server.spanName = "설비추적구간이름".repeat(700);
-        context.getBean(com.nori.ai.gateway.integration.fixtures.StandardSystemStub.class).select("composer-oversize");
+        // 작은 유효 LOG/SYSTEM이 남으면 작성할 수 있으므로 각 실제 원천의 전체 필수 본문을 예산보다 크게 만듭니다.
+        int evidenceLimit=context.getBean(com.nori.ai.gateway.core.budget.TokenBudgetPolicy.class).evidenceTokens();
+        String sourceText="EQP-001 장애 관측 자료 "+"과대본문예산자료 ".repeat(evidenceLimit);
+        server.logText=sourceText;server.traceVersions = List.of("image-tag"); server.spanName = "설비추적구간이름".repeat(700);
+        var counter=context.getBean(com.nori.ai.gateway.integration.tokenizer.HfTokenizerCounter.class);var sanitizer=new com.nori.ai.gateway.core.sanitize.ContentSanitizer();
+        int bodyTokens=counter.countText(WorkflowContent.text(sourceText,sanitizer)),spanTokens=counter.countText(server.spanName);
+        assertThat(bodyTokens).isGreaterThan(evidenceLimit);assertThat(spanTokens).isGreaterThan(evidenceLimit);
+        calls().responder=request->{
+            var original=LlmConnectionScopeIT.reply(request,"SUCCESS","SUCCESS");
+            @SuppressWarnings("unchecked")var response=new LinkedHashMap<String,Object>((Map<String,Object>)original.body());
+            response.put("data",Map.of("items",List.of(Map.of("ref",request.body().path("arguments").path("eqp").asString("EQP-001"),"text",sourceText,"values",Map.of()))));
+            return new com.nori.ai.gateway.integration.fixtures.StandardSystemStub.Reply(original.httpStatus(),response);
+        };
+        System.out.println("P09_OVERSIZE evidenceLimit="+evidenceLimit+" normalizedSystemAndLogBodyTokens="+bodyTokens+" requiredTraceNameTokens="+spanTokens);
         var job = admitScripted("comp-budget", "EQP-001 장애 원인 찾아줘", workflowFields(),
             List.of(classify(wire("INC", "EQP-001", null, null, null)), compose("대체 서술 FALLBACKMARK")), Optional.empty(), null);
         assertThat(terminal(job)).isEqualTo("PARTIAL");

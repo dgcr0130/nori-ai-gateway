@@ -58,6 +58,12 @@ class LlmScriptedTransportIT extends LlmStubSupport {
     @Test void oversizedUnitsAreSkippedBeforeTheScriptedComposerTransport() throws Exception {
         var server = context.getBean(WorkflowSourceFixture.Server.class);
         server.traceVersions = List.of("image-tag"); server.spanName = "설비추적구간이름".repeat(700);
+        int evidenceLimit=context.getBean(com.nori.ai.gateway.core.budget.TokenBudgetPolicy.class).evidenceTokens();
+        server.logText="EQP-001 장애 관측 자료 "+"과대본문예산자료 ".repeat(evidenceLimit);
+        var counter=context.getBean(com.nori.ai.gateway.integration.tokenizer.HfTokenizerCounter.class);
+        int logTokens=counter.countText(WorkflowContent.text(server.logText,new com.nori.ai.gateway.core.sanitize.ContentSanitizer())),spanTokens=counter.countText(server.spanName);
+        assertThat(logTokens).isGreaterThan(evidenceLimit);assertThat(spanTokens).isGreaterThan(evidenceLimit);
+        System.out.println("P09_SCRIPTED_OVERSIZE evidenceLimit="+evidenceLimit+" logTokens="+logTokens+" traceNameTokens="+spanTokens);
         context.getBean(com.nori.ai.gateway.integration.fixtures.StandardSystemStub.class).select("composer-oversize");
         var job = admitScripted("scripted-budget", "EQP-001 장애 원인 찾아줘", workflowFields(), List.of(classify(wire("INC", "EQP-001", null, null, null)), compose("서술")), Optional.empty(), null);
         assertThat(terminal(job)).isEqualTo("PARTIAL");
@@ -79,17 +85,23 @@ class LlmScriptedTransportIT extends LlmStubSupport {
         assertThat(scripts().scriptedCalls(truncated.jobId(), CallType.COMPOSER)).as("잘림 감지는 재시도하지 않는 호출 실패").isOne();
     }
 
-    @Test void anIncidentExecutesOnlyLogsAndTracesAndAggregatesAsSuccess() throws Exception {
+    @Test void anIncidentExecutesOnlyLogsAndTracesAndKeepsPartialWhenRequiredReportsExceedTheBudget() throws Exception {
         perms = Set.of("EQP_READ", "COMM_LOG_READ", "DLQ_READ", "AI_LOG_READ", "AI_TRACE_READ");
         // 장애 의도의 4개 앱 로그 행과 빈 trace를 사용하며 업무 snapshot은 추가하지 않습니다.
         context.getBean(WorkflowSourceFixture.Server.class).logText="EQP-001 장애 원인 관측 자료";
         var job = admitScripted("omitted-only", "EQP-001 장애 원인 찾아줘", workflowFields(), List.of(classify(wire("INC", "EQP-001", null, null, null)), composeFacts(OBSERVED_TEXT,"e1")), Optional.empty(), null);
-        assertThat(terminal(job)).isEqualTo("SUCCEEDED");
+        assertThat(terminal(job)).isEqualTo("PARTIAL");
         var trace = new ArrayList<String>();
         payload(job.jobId()).path("trace").forEach(value -> trace.add(value.path("outcome").asString()));
-        assertThat(trace).isEmpty();
+        assertThat(trace).hasSize(16);assertThat(trace.stream().filter(value->value.equals("NO_STABLE_IDENTIFIER"))).hasSize(12);assertThat(trace.stream().filter(value->value.equals("INVESTIGATION_BOUNDED"))).hasSize(4);
         assertThat(jdbc().sql("SELECT capability_id FROM gw.tool_execution WHERE job_id=:id").param("id",job.jobId()).query(String.class).list()).containsExactlyInAnyOrder("logs.search","trace.search");
-        assertThat(result(job.jobId())).containsEntry("status", "SUCCESS").containsEntry("error_code", null);
-        assertThat(jdbc().sql("SELECT jsonb_array_length(evidence) FROM kn.answer_snapshot WHERE job_id=:job").param("job",job.jobId()).query(Integer.class).single()).isEqualTo(4);
+        assertThat(result(job.jobId())).containsEntry("status", "PARTIAL").containsEntry("error_code", null);
+        assertThat(payload(job.jobId()).path("missingFields").toString()).contains("truncatedItems");
+        assertThat(payload(job.jobId()).path("answer").path("kind").asString()).isEqualTo("PARTIAL");
+        assertThat(payload(job.jobId()).path("answer").path("text").asString()).contains("운영 원인 확정이 아닙니다");
+        var value=payload(job.jobId());var rows=new ArrayList<tools.jackson.databind.JsonNode>();for(var block:value.path("blocks"))for(var row:block.path("content").path("rows"))if(row.has("occurredAt"))rows.add(row);
+        assertThat(rows).hasSize(4).allSatisfy(row->assertThat(row.path("text").asString()).isEqualTo("EQP-001 장애 원인 관측 자료"));
+        var snapshot=json.readTree(jdbc().sql("SELECT jsonb_build_object('answer',answer,'evidence',evidence)::text FROM kn.answer_snapshot WHERE job_id=:job").param("job",job.jobId()).query(String.class).single());
+        assertThat(snapshot.path("answer")).isEqualTo(value.path("answer"));assertThat(snapshot.path("evidence")).hasSize(value.path("answer").path("citations").size());
     }
 }

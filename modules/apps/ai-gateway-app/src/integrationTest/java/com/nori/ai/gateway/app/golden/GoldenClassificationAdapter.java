@@ -211,7 +211,7 @@ final class GoldenClassificationAdapter implements AutoCloseable {
         var items=SchemaContracts.JSON.convertValue(data.path("items"),new tools.jackson.core.type.TypeReference<List<Map<String,Object>>>(){});
         var missing=SchemaContracts.JSON.convertValue(data.path("missingFields"),new tools.jackson.core.type.TypeReference<List<String>>(){});
         ToolResultEnvelope result=Objects.requireNonNull(ReflectionTestUtils.invokeMethod(Class.forName("com.nori.ai.gateway.app.job.ToolResults"),"result",manifest,scope,ResultStatus.valueOf(data.path("status").asString()),items,observed,missing,List.of(),List.of(),null));
-        var outcome=new WorkflowOutcome(List.of(new WorkflowOutcome.Stage("business",result,true,items.size())),List.of(),result.evidence(),new ResultSourceDeps(List.of(),List.of()),List.of(),List.of(),Optional.empty());
+        var outcome=new WorkflowOutcome(List.of(new WorkflowOutcome.Stage("business",result,true,items.size(),step,null)),List.of(),result.evidence(),new ResultSourceDeps(List.of(),List.of()),List.of(),List.of(),Optional.empty());
         var diagnostics=new ArrayList<LlmDiagnostic>();
         var observer=new LlmCallObserver(){public Scope open(String j,com.nori.ai.gateway.core.budget.CallType t,List<com.nori.ai.gateway.core.budget.ChatMessage> m){return ()->{};}
             public void diagnostic(String j,com.nori.ai.gateway.core.budget.CallType t,LlmDiagnostic reason){diagnostics.add(reason);}};

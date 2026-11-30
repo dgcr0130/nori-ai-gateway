@@ -146,7 +146,11 @@ class ParallelAdmissionIT extends P09QueueSupport {
                 relay: {reconnectMarginPerPod: 5, bufferBytesPerConnection: 1024, memoryBudgetBytesPerPod: 1048576, containerMemoryBytesPerPod: 1073741824, existingWorkloadReserveBytesPerPod: 268435456}
                 gatewayDatabase: {connectionBudget: 20, peakConcurrentInstances: 2, maximumPoolSize: 10, minimumIdle: 2}
             """.formatted(n,q,digest);
-        var path=securityDirectory.resolve("source-"+n+"-"+q+".yaml");java.nio.file.Files.writeString(path,yaml);
-        return com.nori.ai.gateway.app.config.RuntimeConfigGenerator.generate(com.nori.ai.gateway.app.config.RuntimeConfigDocument.read(path));
+        var stored=json.readValue(json.writeValueAsString(new org.yaml.snakeyaml.Yaml().load(yaml)),new tools.jackson.core.type.TypeReference<Map<String,Object>>(){});
+        var gateway=(Map<String,Object>)((Map<String,Object>)stored.get("ai")).get("gateway");gateway.put("derivationContractVersion",1);
+        String hash=com.nori.ai.gateway.core.result.AnswerSnapshot.sha(com.nori.ai.gateway.core.registry.SchemaContracts.canonicalize(json.writeValueAsString(gateway)));
+        gateway.put("runtime",Map.of("configRevision",hash,"normalizedSha256",hash,"activationRequiresFreshRuntimeVerification",true));
+        var path=securityDirectory.resolve("stored-legacy-"+n+"-"+q+".yaml");java.nio.file.Files.writeString(path,new org.yaml.snakeyaml.Yaml().dump(stored));
+        return com.nori.ai.gateway.app.config.RuntimeConfigGenerator.generate(com.nori.ai.gateway.app.config.RuntimeConfigDocument.readCandidate(path));
     }
 }

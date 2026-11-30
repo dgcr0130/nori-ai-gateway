@@ -41,7 +41,8 @@ class DbBootstrapOrderIT extends PgIntegrationSupport {
                 assertThat(statement.executeUpdate("DELETE FROM gw.context WHERE conversation_id = 'c'")).isEqualTo(1);
                 try (var rows = statement.executeQuery("SELECT version FROM gw_flyway.flyway_schema_history WHERE success AND version IS NOT NULL ORDER BY installed_rank")) {
                     var versions = new ArrayList<String>(); while (rows.next()) versions.add(rows.getString(1));
-                    assertThat(versions).containsExactly("1", "2", "3", "3.1", "4", "5", "7", "8");
+                    assertThat(versions.subList(0,8)).containsExactly("1", "2", "3", "3.1", "4", "5", "7", "8");
+                    assertThat(versions.subList(8,versions.size())).containsExactly("9","10","11","12","13","14");
                 }
                 try (var rows = statement.executeQuery("SELECT DISTINCT tableowner FROM pg_tables WHERE schemaname IN ('gw','kn','gw_flyway')")) {
                     var owners = new ArrayList<String>(); while (rows.next()) owners.add(rows.getString(1));

@@ -28,8 +28,10 @@ abstract class LlmStubSupport extends P09QueueSupport {
     @Override protected Map<String,Object> extraApplicationProperties() {
         var properties = new HashMap<String,Object>(super.extraApplicationProperties());
         properties.putAll(Map.of("ai.gateway.inference.mode", "enabled", "ai.gateway.llm.baseUrl", stub.baseUrl() + "/v1"));
+        if(!frozenClock())properties.put("ai.gateway.test-hooks.clock.mode","SYSTEM");
         return properties;
     }
+    protected boolean frozenClock(){return false;}
     @Override protected Class<?>[] extraSources() { return new Class<?>[]{HarnessObservationsEndpoint.class, WorkflowSourceFixture.class}; }
     @Override protected com.nori.ai.gateway.core.scope.VerifiedSystemScope scope(String actor) {
         var original = super.scope(actor);

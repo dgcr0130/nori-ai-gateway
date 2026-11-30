@@ -16,6 +16,7 @@ public final class StandardSystemStub implements AutoCloseable {
  public final List<Request> requests=new CopyOnWriteArrayList<>();private final Map<String,String> delegations=new ConcurrentHashMap<>();private final Set<String> revoked=ConcurrentHashMap.newKeySet();
  public final String token=UUID.randomUUID().toString();public final String controlToken;private volatile String scenario="default";public volatile Function<Request,Reply> responder;
  public volatile String evidenceText="관측 자료";
+ public volatile Instant retentionCutoff;
  public StandardSystemStub(Clock clock)throws java.io.IOException {this(clock,UUID.randomUUID().toString());}
  public StandardSystemStub(Clock clock,String controlToken)throws java.io.IOException {this.clock=clock;this.controlToken=controlToken;server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);server.setExecutor(executor);server.createContext("/internal/ai/v1/query",exchange->{
   byte[] bytes;int status;
@@ -48,7 +49,8 @@ public final class StandardSystemStub implements AutoCloseable {
  private Reply reply(Request request){String status=switch(scenario){case "logout","denied"->"DENIED";case "authz-down","unavailable"->"SOURCE_UNAVAILABLE";case "timeout"->"TIMEOUT";case "empty","no-data"->"EMPTY";case "partial"->"PARTIAL";default->"SUCCESS";};
   String delegation=request.headers().entrySet().stream().filter(entry->entry.getKey().equalsIgnoreCase("X-Delegation-Id")).flatMap(entry->entry.getValue().stream()).findFirst().orElse("");if(revoked.contains(hash(delegation))||!Objects.equals(delegations.get(hash(delegation)),request.body().path("subject").asString()))status="DENIED";
   if(scenario.equals("comm-trim")&&request.body().path("toolId").asString().equals("tc.commLogs.search"))status="PARTIAL";
-  var body=new LinkedHashMap<String,Object>();body.put("version",scenario.equals("contract-v2")?"1":"2");for(String key:List.of("systemId","jobId","toolId"))body.put(key,request.body().path(key).asString());body.put("status",status);body.put("observedAt",clock.instant().toString());
+  String version=request.body().path("version").asString();
+  var body=new LinkedHashMap<String,Object>();body.put("version",scenario.equals("contract-v2")?(version.equals("1")?"2":"1"):version);for(String key:List.of("systemId","jobId","toolId"))body.put(key,request.body().path(key).asString());body.put("status",status);body.put("observedAt",clock.instant().toString());
   String ref=request.body().path("arguments").path("eqp").asString("record-1");body.put("data",Set.of("SUCCESS","PARTIAL").contains(status)?Map.of("items",List.of(Map.of("ref",ref,"text",evidenceText,"values",Map.of()))):"EMPTY".equals(status)?Map.of("items",List.of()):null);if(scenario.equals("composer-oversize")&&Set.of("SUCCESS","PARTIAL").contains(status)){
    var steps=new ArrayList<Map<String,Object>>();var text=new StringBuilder("모델 공정 자료");
    // 응답 본문 상한을 지키면서 근거 예산을 넘도록 단계 번호와 조건·검증절차를 짧게 적습니다.
@@ -60,7 +62,7 @@ public final class StandardSystemStub implements AutoCloseable {
   }
   body.put("missingFields",status.equals("PARTIAL")?List.of("fixture-missing"):List.of());boolean comm=request.body().path("toolId").asString().equals("tc.commLogs.search");
   body.put("warnings",comm?List.of("RETENTION_UNVERIFIED"):List.of());
-  var ranges=new ArrayList<Map<String,String>>();if(comm&&scenario.equals("comm-trim")){var args=request.body().path("arguments");ranges.add(Map.of("from",args.path("from").asString(),"to",clock.instant().minusSeconds(600).toString()));}
+  var ranges=new ArrayList<Map<String,String>>();if(comm&&scenario.equals("comm-trim")){var args=request.body().path("arguments");ranges.add(Map.of("from",args.path("from").asString(),"to",(retentionCutoff==null?clock.instant().minusSeconds(600):retentionCutoff).toString()));}
   body.put("retentionMeta",Map.of("missingRanges",List.of(),"unverifiedRanges",ranges));int http=switch(status){case "DENIED"->403;case "SOURCE_UNAVAILABLE"->503;case "TIMEOUT"->504;default->200;};body.put("errorCode",switch(http){case 403->"DELEGATION_DENIED";case 503->"SOURCE_UNAVAILABLE";case 504->"TIMEOUT";default->null;});return new Reply(http,body);
  }
  @Override public void close(){server.stop(0);executor.close();}

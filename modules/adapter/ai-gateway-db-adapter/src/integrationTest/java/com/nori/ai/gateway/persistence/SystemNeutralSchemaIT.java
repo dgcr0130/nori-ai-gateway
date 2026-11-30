@@ -17,8 +17,11 @@ class SystemNeutralSchemaIT extends PgIntegrationSupport {
             }
             database.migrate();
             try(var connection=database.connection(database.user());var sql=connection.createStatement()) {
-                try(var rows=sql.executeQuery("SELECT version,checksum FROM gw_flyway.flyway_schema_history WHERE success AND version IS NOT NULL AND version NOT IN ('8','9','10')")) {
+                try(var rows=sql.executeQuery("SELECT version,checksum FROM gw_flyway.flyway_schema_history WHERE success AND version IS NOT NULL AND version NOT IN ('8','9','10','11','12','13','14')")) {
                     int count=0; while(rows.next()){count++;assertThat(rows.getInt(2)).isEqualTo(checksums.get(rows.getString(1)));} assertThat(count).isEqualTo(checksums.size());
+                }
+                try(var rows=sql.executeQuery("SELECT version FROM gw_flyway.flyway_schema_history WHERE success AND version IN ('8','9','10','11','12','13','14') ORDER BY installed_rank")) {
+                    var versions=new java.util.ArrayList<String>();while(rows.next())versions.add(rows.getString(1));assertThat(versions).containsExactly("8","9","10","11","12","13","14");
                 }
                 try(var rows=sql.executeQuery("SELECT count(*) FROM gw.conversation WHERE id='legacy'")){rows.next();assertThat(rows.getInt(1)).isOne();}
                 try(var rows=sql.executeQuery("SELECT count(*) FROM information_schema.columns WHERE table_schema='gw' AND table_name='conversation' AND column_name='expires_at'")){rows.next();assertThat(rows.getInt(1)).isZero();}

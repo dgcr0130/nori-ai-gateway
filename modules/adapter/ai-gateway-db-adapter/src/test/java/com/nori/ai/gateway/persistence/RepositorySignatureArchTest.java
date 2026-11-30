@@ -21,7 +21,7 @@ class RepositorySignatureArchTest {
         for (String name : List.of("Queue", "Retention", "Recovery"))
             expected.add("com.nori.ai.gateway.persistence.maintenance." + name + "MaintenanceRepository");
         expected.add("com.nori.ai.gateway.persistence.audit.auth.AuthRejectionAppendRepository");
-        for(String name:List.of("AdmissionLookupRepository","QueueJobRepository","RuntimeReservationRepository","RuntimeConfigRepository","WorkerLeaseRepository","InferencePermitRepository"))expected.add("com.nori.ai.gateway.persistence.queue."+name);
+        for(String name:List.of("AdmissionLookupRepository","QueueJobRepository","RuntimeReservationRepository","RuntimeConfigRepository","WorkerLeaseRepository","InferencePermitRepository","ToolCallGateRepository"))expected.add("com.nori.ai.gateway.persistence.queue."+name);
         for(String name:List.of("InstanceEpochRepository","CacheInvalidationRepository"))expected.add("com.nori.ai.gateway.persistence.queue.recovery."+name);
         expected.add("com.nori.ai.gateway.persistence.retention.SourceRetentionProbeRepository");
         assertThat(allRepositories.stream().map(type -> type.getName())).containsExactlyInAnyOrderElementsOf(expected);
@@ -80,8 +80,13 @@ class RepositorySignatureArchTest {
                 assertThat(content).as(file.toString()).doesNotContainPattern("(?is)SELECT\\s+(?:[a-z]+\\.)?\\*");
                 if (content.contains("delegation_id") && !file.getFileName().toString().equals("JobDelegationReader.java")
                         && !file.getFileName().toString().equals("JobTerminalCommitter.java")) {
-                    assertThat(file.getFileName().toString()).isEqualTo("JobRepository.java");
-                    assertThat(content).contains("INSERT INTO gw.job");
+                    if(file.getFileName().toString().equals("ToolCallGateRepository.java")) {
+                        assertThat(content.split("delegation_id",-1)).hasSize(2);
+                        assertThat(content).contains("AND j.request_pdg=:pdg AND j.delegation_id=:delegation");
+                    }else {
+                        assertThat(file.getFileName().toString()).isEqualTo("JobRepository.java");
+                        assertThat(content).contains("INSERT INTO gw.job");
+                    }
                     assertThat(content).doesNotContainPattern("(?is)SELECT[^;]*delegation_id[^;]*FROM\\s+gw\\.job");
                     assertThat(content).doesNotContainPattern("(?is)UPDATE[^;]*delegation_id");
                 }

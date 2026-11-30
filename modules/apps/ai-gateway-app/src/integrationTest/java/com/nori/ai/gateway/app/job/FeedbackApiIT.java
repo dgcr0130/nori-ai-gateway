@@ -20,6 +20,43 @@ import static org.assertj.core.api.Assertions.*;
 
 /** 운영 앱 HTTP·인증·PG 트랜잭션·로컬 임베딩을 함께 검사하며 외부 서버를 사용하지 않습니다. */
 class FeedbackApiIT extends LlmStubSupport {
+    private com.nori.ai.gateway.integration.tokenizer.HfTokenizerCounter responseTokenizer;
+    private volatile java.util.function.Function<com.nori.ai.gateway.app.inference.OllamaEndpointStub.Received,String> responseAnswer=request->"예";
+    private final java.util.concurrent.locks.ReentrantLock responseUse=new java.util.concurrent.locks.ReentrantLock();
+    private boolean responseClosed,serverStopped;
+    @Override @org.junit.jupiter.api.BeforeEach void inferenceReady()throws Exception {
+        // 최초 Boot probe는 저장 fixture 준비보다 빠를 수 있으므로 준비된 revision으로 명시 재확인합니다.
+        context.getBean(com.nori.ai.gateway.integration.inference.InferenceReadinessService.class).refresh();super.inferenceReady();
+    }
+    @Override @org.junit.jupiter.api.AfterEach void closeStub(){super.closeStub();serverStopped=true;}
+    @Override protected Map<String,Object> extraApplicationProperties(){
+        var values=new HashMap<String,Object>(super.extraApplicationProperties());
+        try{for(var source:new org.springframework.boot.env.YamlPropertySourceLoader().load("review-profile",new org.springframework.core.io.FileSystemResource(java.nio.file.Path.of(System.getProperty("aigw.rootDir"),"config/ai-gateway.yaml"))))
+            for(String key:((org.springframework.core.env.EnumerablePropertySource<?>)source).getPropertyNames())if(key.startsWith("ai.gateway.inference."))values.put(key,source.getProperty(key));
+        }catch(java.io.IOException failure){throw new IllegalStateException("검토 profile fixture를 읽을 수 없습니다",failure);}
+        values.put("ai.gateway.inference.profiles.generation.tc-chat-current.serverModel","qwen3:4b");values.put("ai.gateway.inference.profiles.embedding.tc-embedding-current.serverModel","bge-m3");values.put("ai.gateway.inference.profiles.embedding.tc-embedding-current.dimensions",3);
+        for(String role:List.of("generation","embedding"))values.put("ai.gateway.inference."+role+".endpoints[0].baseUrl",stub.baseUrl()+"/v1");
+        values.keySet().removeIf(key->key.startsWith("ai.gateway.llm."));
+        var environment=new org.springframework.core.env.StandardEnvironment();environment.getPropertySources().remove("systemProperties");environment.getPropertySources().remove("systemEnvironment");environment.getPropertySources().addFirst(new org.springframework.core.env.MapPropertySource("review-profile",values));
+        var settings=com.nori.ai.gateway.integration.inference.ModelProfileSettings.settings(com.nori.ai.gateway.integration.inference.ModelProfileSettings.selected(environment));responseTokenizer=new com.nori.ai.gateway.integration.tokenizer.HfTokenizerCounter(settings);
+        var renderer=new com.nori.ai.gateway.integration.tokenizer.ConfiguredChatTemplateRenderer(settings.tokenCounting().template());
+        stub.respond(request->{
+            if(!request.path().equals("/v1/chat/completions"))return com.nori.ai.gateway.app.inference.OllamaEndpointStub.healthy(request);
+            responseUse.lock();try {
+            if(responseClosed)return new com.nori.ai.gateway.app.inference.OllamaEndpointStub.Json(503,"{}");
+            var messages=new ArrayList<com.nori.ai.gateway.core.budget.ChatMessage>();for(var message:json.readTree(request.body()).path("messages"))messages.add(new com.nori.ai.gateway.core.budget.ChatMessage(com.nori.ai.gateway.core.budget.ChatMessage.Role.valueOf(message.path("role").asString().toUpperCase(Locale.ROOT)),message.path("content").asString()));
+            String answer=responseAnswer.apply(request);int prompt=responseTokenizer.countText(renderer.render(messages)),completion=responseTokenizer.countText(answer);
+            var body=json.createObjectNode().put("id","review-fixture").put("object","chat.completion").put("created",1).put("model","qwen3:4b");body.putArray("choices").addObject().put("index",0).put("finish_reason","stop").putObject("message").put("role","assistant").put("content",answer);body.putObject("usage").put("prompt_tokens",prompt).put("completion_tokens",completion).put("total_tokens",prompt+completion);return new com.nori.ai.gateway.app.inference.OllamaEndpointStub.Json(200,body.toString());
+            }finally{responseUse.unlock();}
+        });return values;
+    }
+    @Override protected void closeApplication(){
+        try{super.closeApplication();}finally{
+            if(!serverStopped)closeStub();
+            responseUse.lock();try{responseClosed=true;if(responseTokenizer!=null){responseTokenizer.close();responseTokenizer=null;}}finally{responseUse.unlock();}
+            assertThat(context).isNull();assertThat(serverStopped).isTrue();assertThat(responseTokenizer).isNull();
+        }
+    }
     static final class ProjectionFault implements DocumentKeywordIndex {
         final MemoryDocumentKeywordIndex delegate;volatile boolean fail;
         final java.util.concurrent.atomic.AtomicReference<PreparationPause> nextPause=new java.util.concurrent.atomic.AtomicReference<>();
@@ -76,8 +113,12 @@ class FeedbackApiIT extends LlmStubSupport {
             var parent=new DocumentCorpus.Parent(UUID.randomUUID(),place,"운영 > 설정",body,AnswerSnapshot.sha(body),List.of(child));
             docs.add(new DocumentCorpus.Document(UUID.randomUUID(),place.bucket(),place.objectKey(),place.revision(),"운영",Set.of("AI_DOC_READ"),List.of(),List.of(parent)));
         }
-        var bundle=new DocumentCorpus.Bundle(UUID.randomUUID(),"bge-m3",3,"c".repeat(64),docs,List.of());var store=context.getBean(DocumentIndexRepository.class);var index=context.getBean(MemoryDocumentKeywordIndex.class);store.saveBuilding(scope("actor"),bundle);
-        try(var prepared=index.prepare(scope("actor"),store.load(scope("actor"),bundle.id()))){store.activate(scope("actor"),bundle);index.install(scope("actor"),prepared);}
+        com.nori.ai.gateway.core.knowledge.EmbeddingSpace space;
+        String revision=context.getBean(com.nori.ai.gateway.persistence.queue.RuntimeConfigRepository.class).snapshot().revision();
+        try(var active=context.getBean(com.nori.ai.gateway.app.config.RuntimeConfigRegistry.class).acquireRevision(revision)){space=active.bundle().embeddingSpace().orElseThrow();}
+        assertThat(space.dimension()).isEqualTo(3);
+        var bundle=new DocumentCorpus.Bundle(UUID.randomUUID(),"bge-m3",3,"c".repeat(64),docs,List.of(),space);var store=context.getBean(DocumentIndexRepository.class);var index=context.getBean(MemoryDocumentKeywordIndex.class);store.saveBuilding(scope("actor"),bundle);
+        try(var prepared=index.prepare(scope("actor"),store.load(scope("actor"),bundle.id()))){store.activate(scope("actor"),bundle);store.bindRevision(scope("actor"),revision,bundle.id());index.install(scope("actor"),prepared);}
     }
     @Test void ownershipNotReadyDeletedConversationAndPermanentReviewUsePublicJobId()throws Exception {
         corpus();
@@ -144,15 +185,25 @@ class FeedbackApiIT extends LlmStubSupport {
     }
     @Test void committedReviewWithMemoryFailureReturns200AndOnlyAdmissionClosesUntilDbReconstruction()throws Exception {
         corpus();var job=answer(List.of(evidence("DOCUMENT",List.of("AI_DOC_READ"))));UUID id=feedback(job.jobId(),"DOWN","지적");perms=reviewer();
-        var queued=admitScripted("projection-already-queued","지원 범위",Map.of(),List.of(classify(wire("UNS",null,null,null,null))),Optional.empty(),null);
+        var classifications=new java.util.concurrent.atomic.AtomicInteger();var compositions=new java.util.concurrent.atomic.AtomicInteger();
+        responseAnswer=request->{if(json.readTree(request.body()).path("response_format").toString().contains("needs")){classifications.incrementAndGet();return wire("GQ",null,null,null,null);}compositions.incrementAndGet();return "지원할 수 있는 조회 범위를 안내합니다.";};
+        var queued=admitUnarmed("projection-already-queued","지원 범위",Map.of(),null);
+        pauses().hold(PausePointRegistry.Point.BEFORE_COMPOSER,queued.jobId());pauses().release(PausePointRegistry.Point.DISPATCH_HOLD,"*");
+        await(()->pauses().reachedCount(PausePointRegistry.Point.BEFORE_COMPOSER,queued.jobId())==1);
+        long binding=jdbc().sql("SELECT projection_version FROM gw.job_runtime WHERE job_id=:id").param("id",queued.jobId()).query(Long.class).single();
+        assertThat(classifications).hasValue(1);assertThat(compositions).hasValue(0);
+        assertThat(jdbc().sql("SELECT count(*) FROM gw.audit_event WHERE job_id=:id AND event_type='LLM_CALL' AND token_usage->>'callType'='CLASSIFY' AND token_usage->>'sent'='true'").param("id",queued.jobId()).query(Long.class).single()).isOne();
+        assertThat(jdbc().sql("SELECT coalesce(sum(held),0) FROM gw.capacity_pool WHERE pool_key LIKE 'GROUP:%'").query(Long.class).single()).isZero();
         var fault=context.getBean(ProjectionFault.class);fault.fail=true;
         var resolved=http("POST","/v1/reviews/"+id+"/resolve","reviewer",resolution(1,"ANSWER",correct(List.of(location),"100","설비 T3 코드는 100입니다.",1)));assertThat(resolved.statusCode()).isEqualTo(200);
         assertThat(json.readTree(resolved.body())).isEqualTo(json.valueToTree(Map.of("feedbackId",id.toString(),"version",2,"state","RESOLVED")));
         assertThat(jdbc().sql("SELECT version FROM kn.feedback WHERE id=:id").param("id",id).query(Integer.class).single()).isEqualTo(2);assertThat(jdbc().sql("SELECT count(*) FROM kn.review WHERE feedback_id=:id").param("id",id).query(Integer.class).single()).isOne();
         int before=count("job");var blocked=postQuery("actor","projection-blocked","설비 상태");assertThat(blocked.statusCode()).isEqualTo(503);assertThat(json.readTree(blocked.body()).path("error").asString()).isEqualTo("INFERENCE_UNAVAILABLE");assertThat(count("job")).isEqualTo(before);
-        assertReadinessUp();pauses().release(PausePointRegistry.Point.DISPATCH_HOLD,"*");terminal(queued);
+        assertReadinessUp();pauses().release(PausePointRegistry.Point.BEFORE_COMPOSER,queued.jobId());assertThat(terminal(queued)).isEqualTo("SUCCEEDED");
         assertThat(jdbc().sql("SELECT count(*) FROM gw.job_event WHERE job_id=:id AND type='job.started'").param("id",queued.jobId()).query(Integer.class).single()).isOne();
-        assertThat(scripts().scriptedCalls(queued.jobId(),com.nori.ai.gateway.core.budget.CallType.CLASSIFY)).isOne();assertReadinessUp();
+        assertThat(classifications).hasValue(1);assertThat(compositions).hasValue(1);assertReadinessUp();
+        assertThat(jdbc().sql("SELECT projection_version FROM gw.job_runtime WHERE job_id=:id").param("id",queued.jobId()).query(Long.class).single()).isEqualTo(binding);
+        assertThat(jdbc().sql("SELECT version FROM kn.projection_version WHERE system_id='TC'").query(Long.class).single()).isGreaterThan(binding);
         fault.fail=false;await(()->context.getBean(com.nori.ai.gateway.app.job.recovery.ReadinessGate.class).admissionReady());
         assertThat(postQuery("actor","projection-restored","설비 상태").statusCode()).isEqualTo(202);
         assertThat(context.getBean(DocumentSearch.class).search(scope("actor"),"설비 T3 코드",List.of(),SearchSettings.defaults()).verified()).hasSize(1);

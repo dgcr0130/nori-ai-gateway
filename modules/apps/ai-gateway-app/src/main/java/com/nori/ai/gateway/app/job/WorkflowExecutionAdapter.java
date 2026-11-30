@@ -79,7 +79,10 @@ public final class WorkflowExecutionAdapter implements com.nori.ai.gateway.core.
         if(job.inferenceMode()!=InferenceMode.ENABLED||outcome.rejection().isPresent())return assembler.assemble(outcome,ComposerOutcome.NOT_INVOKED,job.inferenceMode());
         var service=composer.orElseThrow(()->new IllegalStateException("서술 구현이 없습니다"));
         if(prepared!=null&&!service.groundedQuestionFits(job))return assembler.assemble(outcome,ComposerOutcome.INPUT_BUDGET_EXCEEDED,job.inferenceMode());
-        if(prepared!=null&&!prepared.sufficient())return assembler.assemble(outcome,ComposerOutcome.NOT_INVOKED,job.inferenceMode());
+        if(prepared!=null&&!prepared.sufficient()) {
+            if(!grounding.orElseThrow().onlyBoundedObservations(job,prepared))return assembler.assemble(outcome,ComposerOutcome.NOT_INVOKED,job.inferenceMode());
+            return assembler.assembleAnswer(outcome,service.observations(job,ComposerInputs.selected(job,prepared)),job.inferenceMode());
+        }
         if(prepared==null&&pauses.isPresent())pauses.get().hit(com.nori.ai.gateway.app.hooks.PausePointRegistry.Point.BEFORE_COMPOSER,job.jobId());
         var input=prepared==null?ComposerInputs.build(job,outcome,definition.answerSource()==WorkflowDefinition.AnswerSource.REGISTRY_VIEW,registry,sanitizer,logSummarizer):ComposerInputs.selected(job,prepared.selected(),prepared.history(),prepared.businessTargets());
         body(System.getLogger(getClass().getName()),INFO,"COMPOSER_INPUT",SchemaContracts.JSON.writeValueAsString(input),"jobId",job.jobId());
@@ -98,7 +101,9 @@ public final class WorkflowExecutionAdapter implements com.nori.ai.gateway.core.
             missing.add("truncatedItems");if(status==ResultStatus.SUCCESS)status=ResultStatus.PARTIAL;
         }
         if(!missing.isEmpty())payload.put("missingFields",List.copyOf(missing));
-        boolean noEvidence=!prepared.sufficient()||SchemaContracts.JSON.valueToTree(payload.get("answer")).path("kind").asString("").equals("NO_EVIDENCE");
+        String answerKind=SchemaContracts.JSON.valueToTree(payload.get("answer")).path("kind").asString("");
+        boolean observedAnswer=Set.of("ANSWER","PARTIAL").contains(answerKind)&&grounding.orElseThrow().onlyBoundedObservations(job,prepared);
+        boolean noEvidence=(!prepared.sufficient()&&!observedAnswer)||prepared.selected().units().isEmpty()||answerKind.equals("NO_EVIDENCE");
         if(noEvidence) {
             payload.put("answer",Map.of("kind","NO_EVIDENCE","text","근거 없음","citations",List.of(),"sentences",List.of()));
             if(!prepared.selected().truncatedItems()&&Set.of(ResultStatus.SUCCESS,ResultStatus.EMPTY).contains(status))status=ResultStatus.EMPTY;

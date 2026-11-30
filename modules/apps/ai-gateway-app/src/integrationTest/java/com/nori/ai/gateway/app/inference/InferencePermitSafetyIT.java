@@ -132,7 +132,7 @@ class InferencePermitSafetyIT {
         overrides.put("ai.gateway.inference.resourceGroups."+group+".maxConcurrentRequests",1);overrides.put("ai.gateway.inference.resourceGroups."+group+".physicalResourceId","physical-"+group);
         overrides.put("ai.gateway.inference.profiles.generation.tc-chat-current.serverModel","qwen3:4b");overrides.put("ai.gateway.inference.profiles.generation.tc-chat-current.revision",modelRevision);overrides.put("ai.gateway.inference.profiles.embedding.tc-embedding-current.serverModel","bge-m3");overrides.put("ai.gateway.inference.profiles.embedding.tc-embedding-current.dimensions",3);
         env.getPropertySources().addFirst(new org.springframework.core.env.MapPropertySource("isolation",overrides));
-        var inference=org.springframework.boot.context.properties.bind.Binder.get(env).bind("ai.gateway.inference",org.springframework.boot.context.properties.bind.Bindable.mapOf(String.class,Object.class)).orElseThrow(()->new IllegalStateException("시험 프로필이 없습니다"));String document=com.nori.ai.gateway.core.registry.SchemaContracts.JSON.writeValueAsString(Map.of("systems",Map.of("TC",Map.of()),"inference",inference));
+        var inference=com.nori.ai.gateway.integration.inference.ModelProfileSettings.inferenceIdentity(env);String document=com.nori.ai.gateway.core.registry.SchemaContracts.JSON.writeValueAsString(Map.of("systems",Map.of("TC",Map.of()),"inference",inference));
         config.prepare(new RuntimeConfigRepository.Revision(revision,HASH,document,"fixture","pipeline","job","commit",HASH,HASH,HASH,HASH,"fixture-v2",5,25,60,180,Map.of("GROUP:"+group,1L,"ENDPOINT:"+generation,1L,"ENDPOINT:"+embedding,1L)));
         return new com.nori.ai.gateway.integration.inference.RevisionInferenceRuntime(env,new GenerationSemaphore(1),(transport,counts)->transport,revision,permits);
     }
@@ -171,7 +171,7 @@ class InferencePermitSafetyIT {
             overrides.put("ai.gateway.inference.resourceGroups."+group+".maxConcurrentRequests",1);overrides.put("ai.gateway.inference.resourceGroups."+group+".physicalResourceId","physical-"+group);
             overrides.put("ai.gateway.inference.profiles.generation.tc-chat-current.serverModel","qwen3:4b");overrides.put("ai.gateway.inference.profiles.embedding.tc-embedding-current.serverModel","bge-m3");
             environment.getPropertySources().addFirst(new org.springframework.core.env.MapPropertySource("isolation",overrides));
-            var inference=org.springframework.boot.context.properties.bind.Binder.get(environment).bind("ai.gateway.inference",org.springframework.boot.context.properties.bind.Bindable.mapOf(String.class,Object.class)).orElseThrow(()->new IllegalStateException("시험 프로필이 없습니다"));
+            var inference=com.nori.ai.gateway.integration.inference.ModelProfileSettings.inferenceIdentity(environment);
             String document=com.nori.ai.gateway.core.registry.SchemaContracts.JSON.writeValueAsString(Map.of("systems",Map.of("TC",Map.of()),"inference",inference));
             config.prepare(new RuntimeConfigRepository.Revision(revision,HASH,document,"fixture","pipeline","job","commit",HASH,HASH,HASH,HASH,"fixture-v2",5,25,60,180,Map.of("GROUP:"+group,1L,"ENDPOINT:"+generation,1L,"ENDPOINT:"+embedding,1L)));
             String secondRevision=id();config.prepare(new RuntimeConfigRepository.Revision(secondRevision,HASH,document,"fixture","pipeline","job","commit",HASH,HASH,HASH,HASH,"fixture-v2",5,25,60,180,Map.of("GROUP:"+group,1L,"ENDPOINT:"+generation,1L,"ENDPOINT:"+embedding,1L)));

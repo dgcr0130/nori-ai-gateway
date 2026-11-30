@@ -51,10 +51,24 @@ class ProductionProfileStartupIT extends StackContextSupport {
         try {
             var access = Files.writeString(securityDirectory.resolve("access-key"), "local-access");
             var secret = Files.writeString(securityDirectory.resolve("secret-key"), "local-secret");
-            return Map.of("ai.gateway.inference.mode", "enabled", "ai.gateway.llm.baseUrl", llm.baseUrl() + "/v1",
+            var values=new HashMap<String,Object>(Map.of("ai.gateway.inference.mode", "enabled",
                 "ai.gateway.documents.s3Endpoint", "http://127.0.0.1:" + s3.getAddress().getPort(),
                 "ai.gateway.documents.accessKeyFile", access.toString(), "ai.gateway.documents.secretKeyFile", secret.toString(),
-                "test.document-prefix", "rag/");
+                "test.document-prefix", "rag/"));
+            for(var source:new org.springframework.boot.env.YamlPropertySourceLoader().load("prod-fixture",new org.springframework.core.io.FileSystemResource(java.nio.file.Path.of(System.getProperty("aigw.rootDir"),"config/ai-gateway.yaml"))))
+                for(String key:((org.springframework.core.env.EnumerablePropertySource<?>)source).getPropertyNames())if(key.startsWith("ai.gateway.inference."))values.put(key,source.getProperty(key));
+            values.put("ai.gateway.inference.profiles.generation.tc-chat-current.serverModel","qwen3:4b");values.put("ai.gateway.inference.profiles.embedding.tc-embedding-current.serverModel","bge-m3");values.put("ai.gateway.inference.profiles.embedding.tc-embedding-current.dimensions",3);
+            for(String role:List.of("generation","embedding"))values.put("ai.gateway.inference."+role+".endpoints[0].baseUrl",llm.baseUrl()+"/v1");
+            var environment=new org.springframework.core.env.StandardEnvironment();environment.getPropertySources().remove("systemProperties");environment.getPropertySources().remove("systemEnvironment");environment.getPropertySources().addFirst(new org.springframework.core.env.MapPropertySource("prod-fixture",values));
+            var settings=com.nori.ai.gateway.integration.inference.ModelProfileSettings.settings(com.nori.ai.gateway.integration.inference.ModelProfileSettings.selected(environment));
+            llm.respond(request->{
+                if(!request.path().equals("/v1/chat/completions"))return OllamaEndpointStub.healthy(request);
+                try(var counter=new com.nori.ai.gateway.integration.tokenizer.HfTokenizerCounter(settings)){
+                    var messages=new ArrayList<com.nori.ai.gateway.core.budget.ChatMessage>();for(var item:com.nori.ai.gateway.core.registry.SchemaContracts.JSON.readTree(request.body()).path("messages"))messages.add(new com.nori.ai.gateway.core.budget.ChatMessage(com.nori.ai.gateway.core.budget.ChatMessage.Role.valueOf(item.path("role").asString().toUpperCase(Locale.ROOT)),item.path("content").asString()));
+                    String answer="답변";int prompt=counter.countText(new com.nori.ai.gateway.integration.tokenizer.ConfiguredChatTemplateRenderer(settings.tokenCounting().template()).render(messages)),completion=counter.countText(answer);
+                    var body=com.nori.ai.gateway.core.registry.SchemaContracts.JSON.createObjectNode().put("id","prod-fixture").put("object","chat.completion").put("created",1).put("model","qwen3:4b");body.putArray("choices").addObject().put("index",0).put("finish_reason","stop").putObject("message").put("role","assistant").put("content",answer);body.putObject("usage").put("prompt_tokens",prompt).put("completion_tokens",completion).put("total_tokens",prompt+completion);return new OllamaEndpointStub.Json(200,body.toString());
+                }
+            });return values;
         } catch (java.io.IOException failure) { throw new IllegalStateException("로컬 자격 준비 실패", failure); }
     }
     @Test void productionStartsReadyWithNoHookBeansOrSuccessfulTestRoutes() throws Exception {

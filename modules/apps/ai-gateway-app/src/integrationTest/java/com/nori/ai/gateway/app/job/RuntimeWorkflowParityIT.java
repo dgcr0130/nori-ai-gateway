@@ -14,11 +14,21 @@ import static org.mockito.Mockito.*;
 
 /** 현재 공통 코드에서 실제 singleton과 저장 revision 조립의 차이만 대조합니다. P03 이전 전체 재현은 아닙니다. */
 class RuntimeWorkflowParityIT extends LlmStubSupport {
-    static final class Control {volatile boolean singleton;}
+    static final class Control {volatile boolean singleton;volatile Error assemblyFailure;volatile com.nori.ai.gateway.integration.tokenizer.HfTokenizerCounter allocatedTokenizer;}
     @TestConfiguration(proxyBeanMethods=false) static class GraphControl {
         @Bean Control workflowGraphControl(){return new Control();}
         @Bean static org.springframework.beans.factory.config.BeanPostProcessor currentSingletonControl(org.springframework.context.ConfigurableApplicationContext context){return new org.springframework.beans.factory.config.BeanPostProcessor(){
             @Override public Object postProcessAfterInitialization(Object bean,String name){
+                if(bean instanceof WorkflowExecutionAdapter adapter&&name.startsWith("runtimeWorkflow-")){
+                    var control=context.getBean(Control.class);
+                    if(control.assemblyFailure!=null){
+                        var composer=(Optional<?>)org.springframework.test.util.ReflectionTestUtils.getField(adapter,"composer");
+                        var reducer=org.springframework.test.util.ReflectionTestUtils.getField(composer.orElseThrow(),"reducer");
+                        var counter=org.springframework.test.util.ReflectionTestUtils.getField(reducer,"counter");
+                        control.allocatedTokenizer=(com.nori.ai.gateway.integration.tokenizer.HfTokenizerCounter)org.springframework.test.util.ReflectionTestUtils.getField(counter,"tokenizer");
+                        throw control.assemblyFailure;
+                    }
+                }
                 if(!(bean instanceof RuntimeWorkflowFactory original))return bean;var factory=spy(original);
                 doAnswer(call->{
                     @SuppressWarnings("unchecked") var resources=(Map<String,Object>)call.getArgument(2);var gateway=com.nori.ai.gateway.core.registry.SchemaContracts.JSON.convertValue(resources.get("resolvedGateway"),new tools.jackson.core.type.TypeReference<Map<String,Object>>(){});
@@ -53,5 +63,18 @@ class RuntimeWorkflowParityIT extends LlmStubSupport {
     }
     @Test void actualCurrentSingletonAndRevisionBundleHaveTheSameBusinessGroundingMeaningAndBudgets()throws Exception{
         for(String variant:List.of("success","empty","sentence-rejected"))assertThat(observe(variant,"revision")).as(variant).isEqualTo(observe(variant,"singleton"));
+    }
+    @Test void factoryErrorAfterRuntimeAllocationReleasesNativeResourcesAndAllowsRetry(){
+        var repository=context.getBean(RuntimeConfigRepository.class);String active=repository.snapshot().revision();
+        String revision=RuntimeTestSnapshots.prepare(context,"factory-error-"+UUID.randomUUID(),1,4,60,180);
+        var registry=context.getBean(RuntimeConfigRegistry.class);int before=registry.referencedRevisions();var control=context.getBean(Control.class);var failure=new AssertionError("fixture-runtime-publication");control.assemblyFailure=failure;
+        try{
+            assertThatThrownBy(()->registry.acquireRevision(revision)).isSameAs(failure);
+            assertThat(control.allocatedTokenizer).isNotNull();
+            var nativeTokenizer=(ai.djl.huggingface.tokenizers.HuggingFaceTokenizer)org.springframework.test.util.ReflectionTestUtils.getField(control.allocatedTokenizer,"tokenizer");
+            assertThat(nativeTokenizer.isReleased()).isTrue();assertThat(registry.referencedRevisions()).isEqualTo(before);
+        }finally{control.assemblyFailure=null;}
+        try(var handle=registry.acquireRevision(revision)){assertThat(handle.bundle().inference()).isPresent();}
+        assertThat(repository.snapshot().revision()).isEqualTo(active);
     }
 }

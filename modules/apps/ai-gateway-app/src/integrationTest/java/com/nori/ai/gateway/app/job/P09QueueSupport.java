@@ -24,7 +24,8 @@ public abstract class P09QueueSupport extends StackContextSupport {
     protected final JsonMapper json=JsonMapper.builder().build();
     @Override protected WebApplicationType applicationType(){return WebApplicationType.SERVLET;}
     @Override protected void prepareSecurityCredentials(){super.prepareSecurityCredentials();try{Files.writeString(securityDirectory.resolve("hook.sha256"),java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(hookToken.getBytes(java.nio.charset.StandardCharsets.UTF_8)))+"\n");}catch(Exception failure){throw new IllegalStateException("시험 훅 자격 준비 실패");}}
-    @Override protected Map<String,Object> extraApplicationProperties(){return Map.of("ai.gateway.test-hooks.enabled",true,"ai.gateway.test-hooks.token-sha256-file",securityDirectory.resolve("hook.sha256").toString(),"ai.gateway.test-hooks.clock.mode","FROZEN","ai.gateway.test-hooks.clock.initial",NOW.toString());}
+    protected boolean systemClock(){return false;}
+    @Override protected Map<String,Object> extraApplicationProperties(){return Map.of("ai.gateway.test-hooks.enabled",true,"ai.gateway.test-hooks.token-sha256-file",securityDirectory.resolve("hook.sha256").toString(),"ai.gateway.test-hooks.clock.mode",systemClock()?"SYSTEM":"FROZEN","ai.gateway.test-hooks.clock.initial",NOW.toString());}
     protected Class<?>[] extraSources(){return new Class<?>[]{HarnessObservationsEndpoint.class};}
     @BeforeEach protected void setupQueue(){start(extraSources());}
     @Override @AfterEach protected void close(){

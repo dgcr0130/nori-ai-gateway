@@ -19,6 +19,8 @@ class HookArmingIT extends P09QueueSupport {
         @Bean static BeanPostProcessor spyRegistry(){return new BeanPostProcessor(){@Override public Object postProcessAfterInitialization(Object bean,String name){return bean instanceof TestHookRegistry?spy(bean):bean;}};}
     }
     @Test void sameActorSeparateKeysBindOnceAndDoNotCrossJobs()throws Exception{
+        // 이 case의 실제 업무 HTTP Gate는 DB wall clock을 사용합니다. 아래 TTL case의 고정 시계는 보존합니다.
+        clock().resumeSystem();
         pauses().hold(PausePointRegistry.Point.DISPATCH_HOLD,"*");
         hooks().arm("actor","one",new TestHookRegistry.Scenario(TaskType.GENERAL_QUERY,Set.of(),null,false,java.util.Optional.empty(),java.util.List.of(),java.util.Optional.empty(),com.nori.ai.gateway.app.job.StandardSystemConfiguration.calls(TaskType.GENERAL_QUERY)));hooks().arm("actor","two",new TestHookRegistry.Scenario(TaskType.LIVE_QUERY,Set.of(),null,false,java.util.Optional.empty(),java.util.List.of(),java.util.Optional.empty(),com.nori.ai.gateway.app.job.StandardSystemConfiguration.calls(TaskType.LIVE_QUERY)));
         assertThatThrownBy(()->hooks().arm("actor","one",new TestHookRegistry.Scenario(TaskType.LIVE_QUERY,Set.of(),null,false,java.util.Optional.empty(),java.util.List.of(),java.util.Optional.empty(),com.nori.ai.gateway.app.job.StandardSystemConfiguration.calls(TaskType.LIVE_QUERY)))).isInstanceOf(TestHookRegistry.Conflict.class);

@@ -26,20 +26,41 @@ class GatewayRuntimeActivationIT extends P09QueueSupport {
     private com.sun.net.httpserver.HttpServer objects;
     private ExecutorService objectThreads;
     private Map<String,Object> base;
+    private volatile boolean startupDocuments;
+    private volatile boolean capacityOnly;
+    private com.nori.ai.gateway.integration.tokenizer.HfTokenizerCounter responseTokenizer;
+    private com.nori.ai.gateway.integration.tokenizer.ConfiguredChatTemplateRenderer responseRenderer;
+    private volatile CountDownLatch modelEntered,modelRelease;
+    static final class StartupEvents {
+        final java.util.concurrent.atomic.AtomicInteger completed=new java.util.concurrent.atomic.AtomicInteger();
+        volatile Runnable onClosing=()->{};
+        @org.springframework.context.event.EventListener public void recovered(com.nori.ai.gateway.app.job.recovery.ReadinessGate.RecoveryCompleted event){completed.incrementAndGet();}
+        @org.springframework.context.event.EventListener(org.springframework.context.event.ContextClosedEvent.class)
+        @org.springframework.core.annotation.Order(org.springframework.core.Ordered.HIGHEST_PRECEDENCE+1)
+        public void closing(){onClosing.run();}
+    }
+    @org.springframework.boot.test.context.TestConfiguration(proxyBeanMethods=false) static class StartupObservation {
+        @org.springframework.context.annotation.Bean StartupEvents startupEvents(){return new StartupEvents();}
+    }
+    @Override protected Class<?>[] extraSources(){return new Class<?>[]{HarnessObservationsEndpoint.class,StartupObservation.class};}
     @Override protected long runtimeJobs(){return 5;}
     @Override protected long runtimeQueued(){return 20;}
     @Override protected Map<String,Object> extraApplicationProperties(){
         var values=new HashMap<String,Object>(super.extraApplicationProperties());
+        if(startupDocuments){values.put("test.document-prefix","rag/");values.put("ai.gateway.documents.s3Endpoint","http://127.0.0.1:"+objects.getAddress().getPort());values.put("ai.gateway.documents.accessKeyFile",securityDirectory.resolve("s3-access").toString());values.put("ai.gateway.documents.secretKeyFile",securityDirectory.resolve("s3-secret").toString());}
         try{for(var source:new org.springframework.boot.env.YamlPropertySourceLoader().load("profile",new org.springframework.core.io.FileSystemResource(Path.of(System.getProperty("aigw.rootDir"),"config/ai-gateway.yaml"))))for(String key:((org.springframework.core.env.EnumerablePropertySource<?>)source).getPropertyNames())if(key.startsWith("ai.gateway.inference."))values.put(key,source.getProperty(key));}catch(java.io.IOException failure){throw new IllegalStateException(failure);}
         values.put("ai.gateway.inference.profiles.generation.tc-chat-current.serverModel","qwen3:4b");values.put("ai.gateway.inference.profiles.embedding.tc-embedding-current.serverModel","bge-m3");values.put("ai.gateway.inference.profiles.embedding.tc-embedding-current.dimensions",3);
-        values.put("ai.gateway.inference.generation.endpoints[0].baseUrl",a.baseUrl()+"/v1");values.put("ai.gateway.inference.embedding.endpoints[0].baseUrl",a.baseUrl()+"/v1");values.put("ai.gateway.test-hooks.clock.mode","SYSTEM");return values;
+        values.put("ai.gateway.inference.generation.endpoints[0].baseUrl",a.baseUrl()+"/v1");values.put("ai.gateway.inference.embedding.endpoints[0].baseUrl",a.baseUrl()+"/v1");values.put("ai.gateway.test-hooks.clock.mode","SYSTEM");if(capacityOnly)values.put("ai.gateway.inference.mode","disabled");return values;
     }
     @BeforeEach void prepare()throws Exception{
         context.getBean(RuntimeConfigReloadService.class).stop();pauses().hold(PausePointRegistry.Point.DISPATCH_HOLD,"*");
+        var responseSettings=context.getBean(com.nori.ai.gateway.integration.inference.LlmSettings.class);
+        responseTokenizer=new com.nori.ai.gateway.integration.tokenizer.HfTokenizerCounter(responseSettings);responseRenderer=new com.nori.ai.gateway.integration.tokenizer.ConfiguredChatTemplateRenderer(responseSettings.tokenCounting().template());
         for(var server:List.of(a,b))server.respond(request->{
             if(!request.path().equals("/v1/chat/completions"))return OllamaEndpointStub.healthy(request);
+            if(modelRelease!=null){modelEntered.countDown();try{if(!modelRelease.await(45,TimeUnit.SECONDS))throw new IllegalStateException("모델 준비 시험 정지점 만료");}catch(InterruptedException interrupted){Thread.currentThread().interrupt();throw new IllegalStateException(interrupted);}}
             var body=json.readTree(request.body());var messages=new ArrayList<ChatMessage>();for(var message:body.path("messages"))messages.add(new ChatMessage(ChatMessage.Role.valueOf(message.path("role").asString().toUpperCase(Locale.ROOT)),message.path("content").asString()));
-            String answer="응답";int prompt=context.getBean(PromptTokenCounting.class).count(messages),completion=context.getBean(com.nori.ai.gateway.integration.tokenizer.HfTokenizerCounter.class).countText(answer);
+            String answer=body.path("response_format").toString().contains("needs")?LlmStubSupport.intentWire("help",null):"응답";int prompt=responseTokenizer.countText(responseRenderer.render(messages)),completion=responseTokenizer.countText(answer);
             var response=json.createObjectNode().put("id","fixture").put("object","chat.completion").put("created",1).put("model","qwen3:4b");response.putArray("choices").addObject().put("index",0).put("finish_reason","stop").putObject("message").put("role","assistant").put("content",answer);response.putObject("usage").put("prompt_tokens",prompt).put("completion_tokens",completion).put("total_tokens",prompt+completion);return new OllamaEndpointStub.Json(200,response.toString());
         });
         var readiness=context.getBean(InferenceReadinessService.class);readiness.refresh();assertThat(readiness.ready()).isTrue();readiness.stop();
@@ -49,7 +70,7 @@ class GatewayRuntimeActivationIT extends P09QueueSupport {
         objects.createContext("/",exchange->{try(exchange){String query=exchange.getRequestURI().getRawQuery();byte[] bytes=query!=null&&query.contains("list-type")?("<ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><IsTruncated>false</IsTruncated><Contents><Key>rag/a.md</Key><Size>"+markdown.length+"</Size></Contents></ListBucketResult>").getBytes(java.nio.charset.StandardCharsets.UTF_8):markdown;exchange.sendResponseHeaders(200,bytes.length);exchange.getResponseBody().write(bytes);}});objects.start();
         Files.writeString(securityDirectory.resolve("s3-access"),"fixture-access");Files.writeString(securityDirectory.resolve("s3-secret"),"fixture-secret");
     }
-    @AfterEach void servers()throws Exception{a.close();b.close();if(objects!=null)objects.stop(0);if(objectThreads!=null){objectThreads.shutdownNow();assertThat(objectThreads.awaitTermination(5,TimeUnit.SECONDS)).isTrue();}}
+    @AfterEach void servers()throws Exception{if(context!=null)context.getBeansOfType(InferenceReadinessService.class).values().forEach(InferenceReadinessService::stop);a.close();b.close();if(responseTokenizer!=null)responseTokenizer.close();if(objects!=null)objects.stop(0);if(objectThreads!=null){objectThreads.shutdownNow();assertThat(objectThreads.awaitTermination(5,TimeUnit.SECONDS)).isTrue();}}
     private RuntimeConfigRepository repository(){return context.getBean(RuntimeConfigRepository.class);}
     private RuntimeConfigReloadService consumer(){return context.getBean(RuntimeConfigReloadService.class);}
     @SuppressWarnings("unchecked") private static Map<String,Object> map(Object v){return (Map<String,Object>)v;}
@@ -58,16 +79,47 @@ class GatewayRuntimeActivationIT extends P09QueueSupport {
         var inference=map(value.get("inference"));inference.put("mode",enabled?"enabled":"disabled");map(inference.get("resourceGroups")).values().forEach(v->map(v).put("maxConcurrentRequests",c));
         for(String role:List.of("generation","embedding"))for(Object endpoint:(List<?>)map(inference.get(role)).get("endpoints")){map(endpoint).put("maxConcurrentRequests",c);map(endpoint).put("baseUrl",(second?b:a).baseUrl()+"/v1");if(second)map(endpoint).put("id",role+"-new");}
         if(second){var embedding=map(map(map(inference.get("profiles")).get("embedding")).values().iterator().next());embedding.put("embeddingSpaceId","fixture-space-b");embedding.put("revision","b".repeat(64));}
-        if(remove)value.put("systems",Map.of());else if(docs){map(map(value.get("systems")).get("TC")).put("documents",List.of(Map.of("bucket","bucket","prefix","rag/","requiredPermissions",List.of("EQP_READ"))));value.put("documents",Map.of("s3Endpoint","http://127.0.0.1:"+objects.getAddress().getPort(),"accessKeyFile",securityDirectory.resolve("s3-access").toString(),"secretKeyFile",securityDirectory.resolve("s3-secret").toString()));}
+        if(remove){value.put("systems",Map.of());value.remove("systemQuery");}else if(docs){map(map(value.get("systems")).get("TC")).put("documents",List.of(Map.of("bucket","bucket","prefix","rag/","requiredPermissions",List.of("EQP_READ"))));value.put("documents",Map.of("s3Endpoint","http://127.0.0.1:"+objects.getAddress().getPort(),"accessKeyFile",securityDirectory.resolve("s3-access").toString(),"secretKeyFile",securityDirectory.resolve("s3-secret").toString()));}
         Path file=securityDirectory.resolve("runtime-input.yaml");Files.writeString(file,new org.yaml.snakeyaml.Yaml().dump(Map.of("ai",Map.of("gateway",value))));return RuntimeConfigDocument.read(file);
     }
     private String stage(RuntimeConfigDocument input,String request)throws Exception{return RuntimeConfigCoordinator.stage(input,new RuntimeConfigCoordinator.Source(request,"fixture","pipeline","job","commit"),repository(),repository().snapshot().version());}
     private String activate(RuntimeConfigDocument input,String request)throws Exception{String revision=stage(input,request);consumer().reloadNow();assertThat(repository().snapshot().revision()).isEqualTo(revision);assertThat(repository().snapshot().normalizationPending()).isFalse();return revision;}
     private long held(){return jdbc().sql("SELECT held FROM gw.capacity_pool WHERE pool_key='JOB'").query(Long.class).single();}
+    @Test void lateApplyAfterApiBootResumesOnlyUnfinishedStartupPreparation()throws Exception{
+        jdbc().sql("UPDATE gw.runtime_active SET revision=NULL,operation_id=NULL,admission_open=false,normalization_pending=false,version=version+1 WHERE id=1").update();
+        context.close();context=null;startupDocuments=true;startApplication(extraSources());consumer().stop();
+        var gate=context.getBean(com.nori.ai.gateway.app.job.recovery.ReadinessGate.class);var events=context.getBean(StartupEvents.class);
+        assertThat(gate.apiReady()).isTrue();assertThat(gate.admissionReady()).isFalse();assertThat(events.completed.get()).isZero();
+        assertThatThrownBy(()->accept("before-ready","before-ready","질문",null,dlg())).isInstanceOf(JobAdmissionService.Rejected.class);
+        base.put("systems",json.convertValue(context.getBean(GatewaySystemsProperties.class).systems(),new tools.jackson.core.type.TypeReference<Map<String,Object>>(){}));
+        modelEntered=new CountDownLatch(1);modelRelease=new CountDownLatch(1);String revision=stage(input(5,1,true,false,true,false),"late-apply");
+        try(var caller=Executors.newVirtualThreadPerTaskExecutor()){
+            var applying=caller.submit(()->consumer().reloadNow());
+            try{assertThat(modelEntered.await(15,TimeUnit.SECONDS)).isTrue();assertThat(gate.admissionReady()).isFalse();assertThat(repository().snapshot().revision()).isNull();}
+            finally{modelRelease.countDown();}
+            applying.get(60,TimeUnit.SECONDS);
+        }
+        assertThat(repository().snapshot().revision()).isEqualTo(revision);assertThat(gate.admissionReady()).isTrue();assertThat(events.completed.get()).isOne();
+        for(int i=0;i<3;i++)consumer().reloadNow();assertThat(events.completed.get()).isOne();
+        var accepted=accept("after-ready","after-ready","질문",null,dlg());await(()->!Set.of("QUEUED","RUNNING").contains(state(accepted.jobId())));assertThat(state(accepted.jobId())).isEqualTo("SUCCEEDED");
+        context.close();context=null;startApplication(extraSources());assertThat(context.getBean(com.nori.ai.gateway.app.job.recovery.ReadinessGate.class).admissionReady()).isTrue();assertThat(context.getBean(StartupEvents.class).completed.get()).isOne();
+    }
+    @Test void actualBootCloseDuringModelPreparationCannotReopenAdmissionOrStartWorkers()throws Exception{
+        jdbc().sql("UPDATE gw.runtime_active SET revision=NULL,operation_id=NULL,admission_open=false,normalization_pending=false,version=version+1 WHERE id=1").update();
+        context.close();context=null;startupDocuments=true;startApplication(extraSources());consumer().stop();
+        var gate=context.getBean(com.nori.ai.gateway.app.job.recovery.ReadinessGate.class);var events=context.getBean(StartupEvents.class);var dispatcher=context.getBean(JobDispatcher.class);var reload=consumer();
+        assertThat(gate.apiReady()).isTrue();assertThat(gate.ready()).isFalse();assertThat(dispatcher.started()).isFalse();
+        base.put("systems",json.convertValue(context.getBean(GatewaySystemsProperties.class).systems(),new tools.jackson.core.type.TypeReference<Map<String,Object>>(){}));
+        modelEntered=new CountDownLatch(1);modelRelease=new CountDownLatch(1);stage(input(5,1,true,false,true,false),"closing-apply");
+        events.onClosing=()->{assertThat(gate.apiReady()).isFalse();modelRelease.countDown();};
+        try{reload.start();assertThat(modelEntered.await(15,TimeUnit.SECONDS)).isTrue();context.close();context=null;}
+        finally{modelRelease.countDown();}
+        assertThat(reload.isRunning()).isFalse();assertThat(gate.ready()).isFalse();assertThat(gate.apiReady()).isFalse();assertThat(events.completed.get()).isZero();assertThat(dispatcher.started()).isFalse();gate.resumePreparation();assertThat(events.completed.get()).isZero();
+    }
     @Test void actualWorkerCapacityTransitionsAndOldBootRestartNeverCreateRollbackIntent()throws Exception{
         // 새 앱 bootstrap도 기존 TC 변경 없이 같은 명시 의도/consumer를 사용합니다.
         jdbc().sql("UPDATE gw.runtime_active SET revision=NULL,operation_id=NULL,admission_open=false,normalization_pending=false,version=version+1 WHERE id=1").update();
-        String five=stage(input(5,1,false,false,false,false),"five-a");context.close();startApplication(extraSources());
+        String five=stage(input(5,1,false,false,false,false),"five-a");capacityOnly=true;context.close();startApplication(extraSources());
         await(()->five.equals(repository().snapshot().revision())&&!repository().snapshot().normalizationPending());consumer().stop();pauses().hold(PausePointRegistry.Point.DISPATCH_HOLD,"*");
         stage(input(10,1,false,false,false,false),"normalization");context.getBean(RuntimeConfigCoordinator.class).reconcile();assertThat(repository().snapshot().normalizationPending()).isTrue();
         assertThatThrownBy(()->accept("blocked","normalizing","질문",null,dlg())).isInstanceOf(JobAdmissionService.Rejected.class);consumer().reloadNow();

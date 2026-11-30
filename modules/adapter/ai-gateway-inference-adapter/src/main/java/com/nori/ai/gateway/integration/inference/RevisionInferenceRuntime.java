@@ -24,16 +24,28 @@ public final class RevisionInferenceRuntime implements AutoCloseable {
     public RevisionInferenceRuntime(Environment environment,GenerationSemaphore sharedGeneration,java.util.function.BiFunction<ChatTransport,PromptTokenCounting,ChatTransport> decorator,String revision,com.nori.ai.gateway.core.port.InferencePermitPort permits,String inferenceIdentity){
         settings=LlmSettings.load(environment);var endpoint=new InferenceEndpointConfig(environment);
         tokenizer=new HfTokenizerCounter(settings);
+        SpringAiOpenAiInferenceClient allocatedClient=null;
         try{
             var renderer=new ConfiguredChatTemplateRenderer(settings.tokenCounting().template());counter=new PromptTokenCounter(renderer,tokenizer);
             var selected=ModelProfileSettings.selected(environment);
             var truncation=selected==null?new TruncationDetector():TruncationDetector.fromUsage(selected.generation().usage());
             var preflight=new PreCallBudgetAssert(counter,settings.policy(),tokenizer::countText);
             var openai=models.inferenceOpenAiClient(endpoint);
-            client=new SpringAiOpenAiInferenceClient(decorator.apply(models.springAiChatTransport(models.openAiChatModel(openai,endpoint,settings.policy()),renderer),counter),
+            allocatedClient=new SpringAiOpenAiInferenceClient(decorator.apply(models.springAiChatTransport(models.openAiChatModel(openai,endpoint,settings.policy()),renderer),counter),
                 models.configuredEmbeddingModel(openai,endpoint,environment),preflight,truncation,sharedGeneration,endpoint,environment);
-            if(permits!=null)client.durable(environment,revision,permits,inferenceIdentity);
-        }catch(RuntimeException failure){models.destroy();tokenizer.close();throw failure;}
+            if(permits!=null)allocatedClient.durable(environment,revision,permits,inferenceIdentity);
+            client=allocatedClient;
+        }catch(RuntimeException|Error failure){
+            if(allocatedClient!=null)cleanup(failure,allocatedClient::close);
+            cleanup(failure,models::destroy);cleanup(failure,tokenizer::close);throw failure;
+        }
     }
-    @Override public void close(){try{client.close();models.destroy();}finally{tokenizer.close();}}
+    /** 먼저 발생한 실패를 보존하고 나머지 소유 자원도 각각 정리합니다. */
+    private static Throwable cleanup(Throwable failure,Runnable close){
+        try{close.run();}catch(RuntimeException|Error cleanup){if(failure==null)return cleanup;if(failure!=cleanup)failure.addSuppressed(cleanup);}return failure;
+    }
+    @Override public void close(){
+        var failure=cleanup(null,client::close);failure=cleanup(failure,models::destroy);failure=cleanup(failure,tokenizer::close);
+        if(failure instanceof RuntimeException runtime)throw runtime;if(failure instanceof Error error)throw error;
+    }
 }

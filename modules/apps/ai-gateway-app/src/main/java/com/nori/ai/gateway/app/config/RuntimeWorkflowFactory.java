@@ -67,18 +67,22 @@ public final class RuntimeWorkflowFactory implements RuntimeConfigRegistry.Facto
         var env=environment(gateway);var systems=GatewaySystemsProperties.load(env);
         if("disabled".equals(env.getProperty("ai.gateway.inference.mode"))&&!java.util.Arrays.asList(application.getEnvironment().getActiveProfiles()).contains("verify"))throw new IllegalStateException("운영 설정의 추론 비활성 전환은 지원하지 않습니다");
         var core=new CoreBeansConfiguration();var clock=bean(Clock.class);var expiry=bean(ExpiryCheckpoint.class);var sanitizer=bean(ContentSanitizer.class);var audit=bean(AuditRecorder.class);
-        var registry=core.capabilityRegistry(systems,bean(ContractVersionPolicy.class));
+        var registry=(CapabilityRegistry)application.getAutowireCapableBeanFactory().initializeBean(core.capabilityRegistry(systems,bean(ContractVersionPolicy.class)),"runtimeCapabilities-"+revision);
         var validator=core.planValidator(registry,bean(PlanInjectionSeam.class),clock);var permissions=core.sourcePermissionMap(registry);
+        var authorization=bean(com.nori.ai.gateway.core.authz.SourceAuthorizationStep.class).withPermissions(permissions);
         var records=new WorkflowExecutionRecords(bean(ToolExecutionRepository.class),sanitizer,expiry,registry,audit);
         var cache=core.toolResultCache(new WorkflowCacheStore(bean(CacheRepository.class),sanitizer,registry),validator,bean(com.nori.ai.gateway.core.result.ResultAccessEvaluator.class),bean(com.nori.ai.gateway.core.result.KnowledgeDocumentStateReader.class),expiry,clock);
         var query=(com.nori.ai.gateway.integration.system.HttpSystemQueryAdapter)application.getAutowireCapableBeanFactory().initializeBean(new com.nori.ai.gateway.integration.system.HttpSystemQueryAdapter(new SystemQueryConfiguration().systemQuerySettings(systems,env,Integer.valueOf(3).equals(original.get("derivationContractVersion"))?1:2),clock,sanitizer,bean(com.nori.ai.gateway.core.port.ToolCallGate.class),bean(com.nori.ai.gateway.integration.system.HttpOutboundLimiter.class)),"runtimeBusiness-"+revision);
         var sourceFactory=new SourceConnectorConfiguration.FactoryConfiguration();var observations=optional(com.nori.ai.gateway.integration.source.SourceObservability.class).orElseGet(()->sourceFactory.sourceObservability(bean(io.micrometer.core.instrument.MeterRegistry.class),bean(io.opentelemetry.api.OpenTelemetry.class),application.getBeanProvider(com.nori.ai.gateway.app.hooks.SourceRequestProbe.class)));
-        var sources=RuntimeSourceSnapshot.bind(resources.get("sources"),systems,new com.nori.ai.gateway.integration.source.SourceReadAccess(core.sourceAuthorizationStep(permissions,optional(com.nori.ai.gateway.app.hooks.SeamRegistry.class)),clock),observations,bean(SourceRetentionReader.class),clock);
+        var sources=RuntimeSourceSnapshot.bind(resources.get("sources"),systems,new com.nori.ai.gateway.integration.source.SourceReadAccess(authorization,clock),observations,bean(SourceRetentionReader.class),clock);
         var tools=new ArrayList<com.nori.ai.gateway.core.dispatch.ToolExecutor>();tools.add(new BusinessToolExecutor(query,clock));
         for(var kind:List.of(ToolKind.LOG,ToolKind.TRACE,ToolKind.GIT))tools.add(new DirectSourceToolExecutor(kind,
             sources.logs(),sources.traces(),sources.code(),sources.scopes(),clock,sources.properties(),sources.deployments(),optional(com.nori.ai.gateway.app.hooks.SourceRequestProbe.class),systems));
+        // 기존 등록된 확장 제공자도 같은 불변 Registry로 검증합니다. 동일 종류의 중복은 기존 dispatcher가 거절합니다.
+        application.getBeansOfType(com.nori.ai.gateway.core.dispatch.ToolExecutor.class).values().stream()
+            .filter(tool->!(tool instanceof BusinessToolExecutor)&&!(tool instanceof DirectSourceToolExecutor)).forEach(tools::add);
         var dispatcher=core.toolDispatcher(registry,validator,core.toolResultContractValidator(bean(ContractVersionPolicy.class)),bean(DispatchInjectionSeam.class),tools,clock);
-        var executor=core.coreWorkflowExecutor(registry,validator,dispatcher,core.sourceAuthorizationStep(permissions,optional(com.nori.ai.gateway.app.hooks.SeamRegistry.class)),expiry,clock,cache,bean(com.nori.ai.gateway.core.blocks.BlockBuilder.class),records,bean(LogSummarizer.class),bean(com.nori.ai.gateway.core.blocks.GeneralQueryHelpBuilder.class),bean(EvidenceCoverageEvaluator.class));
+        var executor=core.coreWorkflowExecutor(registry,validator,dispatcher,authorization,expiry,clock,cache,bean(com.nori.ai.gateway.core.blocks.BlockBuilder.class),records,bean(LogSummarizer.class),bean(com.nori.ai.gateway.core.blocks.GeneralQueryHelpBuilder.class),bean(EvidenceCoverageEvaluator.class));
         var history=new ClassificationInputs(systems,registry,bean(MessageRepository.class),bean(com.nori.ai.gateway.app.web.ResultResponseAssembler.class),env.getProperty("ai.gateway.classification.historyPairs",Integer.class,2),bean(JobRepository.class),bean(com.nori.ai.gateway.core.feedback.ReviewedGlossary.class));
         RevisionInferenceRuntime runtime=null;Optional<ClassificationService> classifier=Optional.empty();Optional<ComposerService> composer=Optional.empty();Optional<WorkflowGrounding> grounding=Optional.empty();
         var selectedProfile=com.nori.ai.gateway.integration.inference.ModelProfileSettings.selected(env);
@@ -96,7 +100,7 @@ public final class RuntimeWorkflowFactory implements RuntimeConfigRegistry.Facto
                 var inputs=new GroundingInputs(systems,registry,sanitizer,projects,bean(com.nori.ai.gateway.core.feedback.ReviewedGlossary.class),history);
                 var search=core.documentSearch(bean(DocumentIndexRepository.class),bean(com.nori.ai.gateway.persistence.knowledge.MemoryDocumentKeywordIndex.class),inf,bean(SearchExecution.class),embeddingSpace.orElse(null));
                 var budget=new WorkflowGrounding.TransmissionBudget(){public boolean fits(com.nori.ai.gateway.core.job.JobContext job,List<EvidenceUnit> units,Optional<ClassificationService.HistoryPair> pairs){return compose.fitsGrounded(job,units,pairs);}public boolean fits(com.nori.ai.gateway.core.job.JobContext job,List<EvidenceUnit> units,Optional<ClassificationService.HistoryPair> pairs,List<ComposerService.CoverageDigest> coverage){return compose.fitsGrounded(job,units,pairs,coverage);}};
-                grounding=Optional.of(new WorkflowGrounding(search,bean(SearchLanguage.class),core.searchSettings(env),new EvidenceSelection(tokenizer::countText,policy.evidenceTokens()),inputs,clock,expiry,budget));
+                grounding=Optional.of(new WorkflowGrounding(search,bean(SearchLanguage.class),core.searchSettings(env),new EvidenceSelection(tokenizer::countText,policy.evidenceTokens()),inputs,clock,expiry,budget,bean(com.nori.ai.gateway.core.result.KnowledgeDocumentStateReader.class)));
             }
             var adapter=new WorkflowExecutionAdapter(registry,core.workflowPlanBuilder(registry,systems),executor,new WorkflowResourceResolverFactory(permissions,registry,expiry),bean(com.nori.ai.gateway.core.time.TimeWindowResolver.class),bean(MessageRepository.class),expiry,sanitizer,bean(TerminalOutcomeAssembler.class),bean(ConversationSummaryBuilder.class),bean(com.nori.ai.gateway.core.evidence.EvidenceAssembler.class),audit,composer,bean(LogSummarizer.class),optional(com.nori.ai.gateway.app.hooks.PausePointRegistry.class),grounding);
             var workflow=(com.nori.ai.gateway.core.job.WorkflowExecutor)application.getAutowireCapableBeanFactory().initializeBean(adapter,"runtimeWorkflow-"+revision);
@@ -113,6 +117,8 @@ public final class RuntimeWorkflowFactory implements RuntimeConfigRegistry.Facto
                 }
                 public com.nori.ai.gateway.integration.inference.OpenAiReadinessProbe.Observation probe(){if(probe==null)throw new IllegalStateException("추론이 비활성인 묶음입니다");return probe.probe();}
                 public void close(){try{if(probe!=null)probe.close();}finally{if(finalRuntime!=null)finalRuntime.close();}}};
-        }catch(RuntimeException failure){if(runtime!=null)runtime.close();throw failure;}
+        }catch(RuntimeException|Error failure){
+            if(runtime!=null)try{runtime.close();}catch(RuntimeException|Error cleanup){if(cleanup!=failure)failure.addSuppressed(cleanup);}throw failure;
+        }
     }
 }

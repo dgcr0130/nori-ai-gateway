@@ -44,7 +44,7 @@ public record GatewaySystemsProperties(Map<String, SystemConfig> systems) {
                 }
             }
         }
-        var values=org.springframework.boot.context.properties.bind.Binder.get(environment).bind("ai.gateway.systems",
+        var values=GatewaySystemBinder.create(environment).bind("ai.gateway.systems",
             org.springframework.boot.context.properties.bind.Bindable.mapOf(String.class,SystemConfig.class),
             new org.springframework.boot.context.properties.bind.handler.NoUnboundElementsBindHandler(org.springframework.boot.context.properties.bind.BindHandler.DEFAULT)).orElse(Map.of());
         return new GatewaySystemsProperties(values);

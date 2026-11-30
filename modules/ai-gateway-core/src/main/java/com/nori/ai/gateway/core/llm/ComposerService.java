@@ -206,9 +206,7 @@ public final class ComposerService {
         var reduction=reducer.reduce(CallType.COMPOSER,draft,value->List.of(new ChatMessage(ChatMessage.Role.SYSTEM,groundedPrompt+"\nboundSystem: "+job.scope().boundSystem().name()),new ChatMessage(ChatMessage.Role.USER,data)));
         return new Grounded(List.copyOf(units),data,output,reduction);
     }
-    private Result composeGrounded(JobContext job,Input input) {
-        final Grounded prepared;
-        try {
+    private Grounded selectedGrounded(JobContext job,Input input) {
             String original=input.selectedData().orElseThrow();SchemaContracts.canonicalize(original);
             var root=SchemaContracts.JSON.readTree(original);if(!root.isObject()||root.size()!=1||!root.path("evidence").isArray())throw new IllegalArgumentException();
             var values=root.get("evidence").deepCopy();for(int i=0;i<values.size();i++) {
@@ -217,8 +215,22 @@ public final class ComposerService {
             }
             var units=SchemaContracts.JSON.convertValue(values,new tools.jackson.core.type.TypeReference<List<com.nori.ai.gateway.core.workflow.EvidenceUnit>>(){});
             if(!com.nori.ai.gateway.core.evidence.EvidenceJson.write(root).equals(com.nori.ai.gateway.core.workflow.EvidenceSelection.json(units)))throw new IllegalArgumentException();
-            prepared=grounded(job,input.question(),units,input.matchedHistory());
-        }catch(IllegalArgumentException invalid){com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(ComposerService.class.getName()),"COMPOSER_SERVICE_FAILED",invalid);observer.diagnostic(job.jobId(),CallType.COMPOSER,LlmDiagnostic.COMPOSE_SELECTION);return groundedResult(job,GroundedAnswerAssembly.fallback(List.of()),List.of(),0,List.of());}
+            return grounded(job,input.question(),units,input.matchedHistory(),input.coverage());
+    }
+    /** 현재 관측에 결속된 요약·사건 진단만 조립하며 모델을 호출하지 않습니다. */
+    public Result observations(JobContext job,Input input) {
+        expiry.assertLive(job.cancellation());
+        try {
+            var prepared=selectedGrounded(job,input);
+            if(prepared.units().isEmpty()||prepared.units().stream().anyMatch(unit->!GroundedAnswerAssembly.summary(unit)&&!Set.of("LOG","TRACE","GIT").contains(unit.sourceType()))
+                ||!IncidentReport.present(prepared.units())&&prepared.units().stream().noneMatch(GroundedAnswerAssembly::summary))return failed(ComposerOutcome.NOT_INVOKED,0,List.of());
+            return assembleGrounded(job,prepared,new FactCheck.Checked(List.of(),IncidentReport.present(prepared.units())),0,false);
+        }catch(IllegalArgumentException invalid){com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(ComposerService.class.getName()),"COMPOSER_SERVICE_FAILED",invalid);return failed(ComposerOutcome.NOT_INVOKED,0,List.of());}
+    }
+    private Result composeGrounded(JobContext job,Input input) {
+        final Grounded prepared;
+        try {prepared=selectedGrounded(job,input);}
+        catch(IllegalArgumentException invalid){com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(ComposerService.class.getName()),"COMPOSER_SERVICE_FAILED",invalid);observer.diagnostic(job.jobId(),CallType.COMPOSER,LlmDiagnostic.COMPOSE_SELECTION);return groundedResult(job,GroundedAnswerAssembly.fallback(List.of()),List.of(),0,List.of());}
         if(prepared.units().isEmpty()||prepared.units().stream().allMatch(GroundedAnswerAssembly::summary))
             return assembleGrounded(job,prepared,new FactCheck.Checked(List.of(),false),0);
         try {
@@ -232,18 +244,140 @@ public final class ComposerService {
         String failure=outcome instanceof InferenceClient.Completed completed?AnswerCheck.failure(completed,budget,answers):null;
         audit.record(LlmCallAudit.attempt(job.scope(),job.conversationId(),job.jobId(),CallType.COMPOSER,budget.requestMaxTokens(),outcome,failure==null?null:ErrorCode.LLM_UNAVAILABLE,prepared.reduction().steps()));
         expiry.assertLive(job.cancellation());
-        if(outcome instanceof InferenceClient.BudgetExceeded)return failed(ComposerOutcome.INPUT_BUDGET_EXCEEDED,0,prepared.reduction().steps());
-        if(!(outcome instanceof InferenceClient.Completed completed)||failure!=null)return failed(ComposerOutcome.LLM_UNAVAILABLE,1,prepared.reduction().steps());
-        var checked=factCheck.evaluate(completed.content(),prepared.units(),input.businessTargets(),reason->observer.diagnostic(job.jobId(),CallType.COMPOSER,reason));
+        if(outcome instanceof InferenceClient.BudgetExceeded)return incidentOrFailed(job,prepared,ComposerOutcome.INPUT_BUDGET_EXCEEDED,0);
+        if(!(outcome instanceof InferenceClient.Completed completed)||failure!=null)return incidentOrFailed(job,prepared,ComposerOutcome.LLM_UNAVAILABLE,1);
+        var checked=factCheck.evaluate(completed.content(),prepared.units(),input.businessTargets(),reason->observer.diagnostic(job.jobId(),CallType.COMPOSER,reason),job.scope().boundSystem());
+        checked=documentGuidance(job,input,prepared.units(),completed.content(),checked);
+        checked=registrationFields(job,input,prepared.units(),checked);
+        checked=selfPermissionFields(job,input,prepared.units(),checked);
+        checked=scenarioFields(job,input,prepared.units(),checked);
+        var kept=checked.sentences().stream().filter(sentence->{
+            if(!unverifiedCollectionClaim(sentence,prepared.units(),input.coverage(),job.scope().perm()))return true;
+            observer.diagnostic(job.jobId(),CallType.COMPOSER,LlmDiagnostic.ACQUISITION_CLAIM_UNVERIFIED);return false;
+        }).toList();
+        checked=new FactCheck.Checked(kept,checked.removed()||kept.size()!=checked.sentences().size());
         return assembleGrounded(job,prepared,checked,1);
     }
+    private FactCheck.Checked documentGuidance(JobContext job,Input input,List<com.nori.ai.gateway.core.workflow.EvidenceUnit> units,String raw,FactCheck.Checked original) {
+        if(ownPermissionRequest(job,units))return original;
+        var projection=DocumentGuidanceProjection.project(raw,units,original,job.scope().perm());if(projection.isEmpty())return original;
+        var kept=new ArrayList<com.nori.ai.gateway.core.result.GroundedAnswer.Sentence>();boolean omitted=projection.get().incomplete();
+        for(var sentence:projection.get().sentences()) {
+            var next=new ArrayList<>(kept);next.add(sentence);
+            if(next.size()>20||answers.count(permissionRows(next))>budget.answerLimit()){omitted=true;continue;}
+            var checked=factCheck.evaluate(permissionRows(List.of(sentence)),units,input.businessTargets(),reason->observer.diagnostic(job.jobId(),CallType.COMPOSER,reason),job.scope().boundSystem());
+            if(checked.removed()){omitted=true;continue;}kept.add(sentence);
+        }
+        return new FactCheck.Checked(kept,omitted);
+    }
+    private FactCheck.Checked scenarioFields(JobContext job,Input input,List<com.nori.ai.gateway.core.workflow.EvidenceUnit> units,FactCheck.Checked original) {
+        var projected=new ArrayList<com.nori.ai.gateway.core.result.GroundedAnswer.Sentence>();var numbers=new HashSet<Integer>();
+        for(var need:SchemaContracts.JSON.valueToTree(job.classification()).path("needs")) {
+            VerifiedScenarioFields.project(need.path("subject").asString(null),need.path("intent").asString(),units).ifPresent(p->{
+                if(p.numbers().stream().map(n->units.get(n-1)).allMatch(unit->job.scope().perm().containsAll(unit.permissions()))){projected.addAll(p.sentences());numbers.addAll(p.numbers());}
+            });
+        }
+        if(projected.isEmpty())return original;
+        var kept=new ArrayList<com.nori.ai.gateway.core.result.GroundedAnswer.Sentence>();
+        for(var sentence:original.sentences())if(sentence.citations().stream().noneMatch(numbers::contains))kept.add(sentence);
+        projected.stream().distinct().forEach(kept::add);if(kept.size()>20)return original;
+        var root=SchemaContracts.JSON.createObjectNode();var rows=root.putArray("sentences");
+        for(var sentence:kept){var row=rows.addObject().put("text",sentence.text());var ids=row.putArray("factIds");sentence.citations().forEach(n->ids.add("e"+n));}
+        if(answers.count(root.toString())>budget.answerLimit())return original;
+        var verified=factCheck.evaluate(root.toString(),units,input.businessTargets(),reason->observer.diagnostic(job.jobId(),CallType.COMPOSER,reason),job.scope().boundSystem());
+        return verified.removed()?original:verified;
+    }
+    private FactCheck.Checked selfPermissionFields(JobContext job,Input input,List<com.nori.ai.gateway.core.workflow.EvidenceUnit> units,FactCheck.Checked original) {
+        var needs=SchemaContracts.JSON.valueToTree(job.classification()).path("needs");
+        if(!ownPermissionRequest(job,units))return original;
+        var projection=VerifiedSelfPermissions.project(job.scope().sub(),units);
+        var candidates=new ArrayList<com.nori.ai.gateway.core.result.GroundedAnswer.Sentence>();
+        projection.ifPresent(p->candidates.addAll(p.sentences()));
+        // 본인 권한을 묻는 응답에는 일반 문서의 모델 문장을 보유 권한 판정으로 재사용하지 않습니다.
+        // 혼합 요청의 기존 등록 필드 문장은 같은 검증된 projection과 정확히 대응할 때만 보존합니다.
+        for(var need:needs)if(!need.path("intent").asString().equals("myPermissions")) {
+            String subject=need.path("subject").asString(null);if(subject==null)continue;
+            var context=new ArrayList<String>();for(var other:needs)if(subject.equals(other.path("subject").asString(null))&&need.path("intent").equals(other.path("intent")))context.add(other.path("request").asString(""));
+            if(units.stream().filter(u->VerifiedRegistrationFields.bound(u,units,subject)).anyMatch(u->!job.scope().perm().containsAll(u.permissions())))continue;
+            VerifiedRegistrationFields.project(need.path("request").asString(input.question()),subject,units,String.join(" ",context))
+                .ifPresent(p->p.sentences().stream().filter(original.sentences()::contains).forEach(candidates::add));
+        }
+        var otherIntents=new HashSet<String>();for(var need:needs)if(!need.path("intent").asString().equals("myPermissions"))otherIntents.add(need.path("intent").asString());
+        for(var sentence:original.sentences()) {
+            // 일반 권한 문서는 보유 권한을 만들지 않습니다. 다른 요구 전용 원천의 정확한 문장만 보존합니다.
+            boolean separate=!sentence.citations().isEmpty()&&sentence.citations().stream().allMatch(n->{
+                var unit=units.get(n-1);if(!unit.sourceType().equals("DOCUMENT")||unit.values()==null||!job.scope().perm().containsAll(unit.permissions()))return false;
+                var owners=unit.values().path("documentRequirementIntents");if(!owners.isArray()||owners.isEmpty())return false;
+                for(var owner:owners)if(!otherIntents.contains(owner.asString()))return false;
+                return GroundedFacts.kstText(unit.body()).contains(sentence.text());
+            });
+            if(separate)candidates.add(sentence);
+        }
+        var kept=new ArrayList<com.nori.ai.gateway.core.result.GroundedAnswer.Sentence>();boolean omitted=projection.isEmpty();
+        for(var sentence:candidates.stream().distinct().toList()) {
+            var next=new ArrayList<>(kept);next.add(sentence);
+            if(next.size()>20||answers.count(permissionRows(next))>budget.answerLimit()){omitted=true;continue;}
+            var checked=factCheck.evaluate(permissionRows(List.of(sentence)),units,input.businessTargets(),reason->observer.diagnostic(job.jobId(),CallType.COMPOSER,reason),job.scope().boundSystem());
+            if(checked.removed()){omitted=true;continue;}kept.add(sentence);
+        }
+        if(original.sentences().stream().anyMatch(s->!candidates.contains(s))&&needs.size()>1)omitted=true;
+        // 어떤 예산/자료/검증 실패에서도 교정 전 생성 문장으로 돌아가지 않습니다.
+        return new FactCheck.Checked(kept,omitted);
+    }
+    private static String permissionRows(List<com.nori.ai.gateway.core.result.GroundedAnswer.Sentence> sentences) {
+        var root=SchemaContracts.JSON.createObjectNode();var rows=root.putArray("sentences");
+        for(var sentence:sentences){var row=rows.addObject().put("text",sentence.text());var ids=row.putArray("factIds");sentence.citations().forEach(n->ids.add("e"+n));}
+        return root.toString();
+    }
+    private static boolean ownPermissionRequest(JobContext job,List<com.nori.ai.gateway.core.workflow.EvidenceUnit> units) {
+        var classification=SchemaContracts.JSON.valueToTree(job.classification());
+        for(var need:classification.path("needs"))if(need.path("intent").asString().equals("myPermissions"))return true;
+        for(var call:classification.path("toolCalls"))if(call.path("toolId").asString().equals("tc.auth.myPermissions"))return true;
+        // 기존 명시 도구 경로에서도 확인된 본인 권한 원천이 생성 원문으로 우회되지 않게 합니다.
+        return units.stream().anyMatch(unit->unit.sourceType().equals("SYSTEM")&&unit.location().path("accessScope").asString().equals("AUTHENTICATED_SELF")
+            &&unit.values()!=null&&unit.values().has("permissionCodes"));
+    }
+    private FactCheck.Checked registrationFields(JobContext job,Input input,List<com.nori.ai.gateway.core.workflow.EvidenceUnit> units,FactCheck.Checked original) {
+        var projected=new ArrayList<com.nori.ai.gateway.core.result.GroundedAnswer.Sentence>();var subjects=new java.util.LinkedHashSet<String>();
+        var needs=SchemaContracts.JSON.valueToTree(job.classification()).path("needs");
+        if(needs.isArray())for(var need:needs) {
+            String subject=need.path("subject").asString(null),request=need.path("request").asString(input.question());
+            // 선택 원천의 접근 경계는 새 문장 조립에서도 다시 확인합니다.
+            if(subject==null||units.stream().filter(u->VerifiedRegistrationFields.bound(u,units,subject)).anyMatch(u->!job.scope().perm().containsAll(u.permissions())))continue;
+            var context=new ArrayList<String>();for(var other:needs)if(subject.equals(other.path("subject").asString(null))&&need.path("intent").equals(other.path("intent")))context.add(other.path("request").asString(""));
+            VerifiedRegistrationFields.project(request,subject,units,String.join(" ",context)).filter(p->!p.sentences().isEmpty()).ifPresent(p->{projected.addAll(p.sentences());subjects.add(subject);});
+        }
+        if(projected.isEmpty())return original;
+        var rows=SchemaContracts.JSON.createObjectNode().putArray("sentences");
+        projected.stream().distinct().forEach(sentence->{var row=rows.addObject().put("text",sentence.text());var ids=row.putArray("factIds");sentence.citations().forEach(n->ids.add("e"+n));});
+        var root=SchemaContracts.JSON.createObjectNode();root.set("sentences",rows);String json=root.toString();
+        if(rows.size()>20||answers.count(json)>budget.answerLimit())return original;
+        var verified=factCheck.evaluate(json,units,input.businessTargets(),reason->observer.diagnostic(job.jobId(),CallType.COMPOSER,reason),job.scope().boundSystem());
+        if(verified.removed())return original;
+        var kept=new ArrayList<com.nori.ai.gateway.core.result.GroundedAnswer.Sentence>();
+        // 이 등록 요구만 원천 필드 문장으로 교체하고 문서·다른 업무의 유효 문장은 보존합니다.
+        for(var sentence:original.sentences())if(sentence.citations().stream().noneMatch(n->subjects.stream().anyMatch(s->VerifiedRegistrationFields.bound(units.get(n-1),units,s))))kept.add(sentence);
+        kept.addAll(verified.sentences());if(kept.size()>20)return original;
+        var finalRows=SchemaContracts.JSON.createArrayNode();for(var sentence:kept){var row=finalRows.addObject().put("text",sentence.text());var ids=row.putArray("factIds");sentence.citations().forEach(n->ids.add("e"+n));}
+        root.set("sentences",finalRows);if(answers.count(root.toString())>budget.answerLimit())return original;
+        return new FactCheck.Checked(kept,false);
+    }
+    private static boolean unverifiedCollectionClaim(com.nori.ai.gateway.core.result.GroundedAnswer.Sentence sentence,
+            List<com.nori.ai.gateway.core.workflow.EvidenceUnit> units,List<CoverageDigest> coverage,Set<String> permissions) {
+        return AcquisitionClaimGuard.reject(sentence,units,coverage,permissions);
+    }
     private Result assembleGrounded(JobContext job,Grounded prepared,FactCheck.Checked checked,int calls) {
+        return assembleGrounded(job,prepared,checked,calls,true);
+    }
+    private Result assembleGrounded(JobContext job,Grounded prepared,FactCheck.Checked checked,int calls,boolean tables) {
+        // 사건 보고는 모델 문장이 아니라 현재 선택된 원천·stack·literal의 좁은 계약으로 조립합니다.
+        checked=IncidentReport.merge(checked,prepared.units(),job.scope().perm(),rows->rows.size()<=20&&answers.count(permissionRows(rows))<=budget.answerLimit());
         var presentation=presentations.getOrDefault(job.scope().boundSystem(),defaultPresentation);
-        var answer=GroundedAnswerAssembly.assemble(checked,prepared.units(),presentation.descriptions(),presentation.tableTools());
+        var answer=GroundedAnswerAssembly.assemble(checked,prepared.units(),presentation.descriptions(),tables?presentation.tableTools():Set.of());
         return groundedResult(job,answer,prepared.units(),calls,prepared.reduction().steps());
     }
     private Result groundedResult(JobContext job,com.nori.ai.gateway.core.result.GroundedAnswer answer,List<com.nori.ai.gateway.core.workflow.EvidenceUnit> units,int calls,List<PromptReducer.Step> steps) {
-        answer=QuestionAnswerShape.apply(job.requestInput().maskedQuestion(),answer,reason->observer.diagnostic(job.jobId(),CallType.COMPOSER,reason));
+            answer=QuestionAnswerShape.apply(job.requestInput().maskedQuestion(),answer,reason->observer.diagnostic(job.jobId(),CallType.COMPOSER,reason));
         // 최종 형식 검사가 거절해도 작성된 근거 경로는 PARTIAL과 원문 참조를 유지합니다.
         if(answer.kind().equals("NO_EVIDENCE"))answer=GroundedAnswerAssembly.fallback(units);
         return new Result(ComposerOutcome.COMPOSED,Optional.of(answer.text()),calls,0,0,steps,Optional.of(answer));

@@ -14,6 +14,18 @@ import org.springframework.context.annotation.*;
 
 @TestConfiguration(proxyBeanMethods=false)
 public class P09TestPorts {
+    @org.springframework.boot.test.context.TestConfiguration(proxyBeanMethods=false)
+    @ConditionalOnProperty(name="aigw.test.register-wm-system",havingValue="true") public static class RegisteredSystems {
+        @org.springframework.context.annotation.Bean static org.springframework.beans.factory.config.BeanPostProcessor idempotentSystemRegistration(org.springframework.core.env.Environment environment){return new org.springframework.beans.factory.config.BeanPostProcessor(){
+            @Override public Object postProcessAfterInitialization(Object bean,String name){
+                if(!name.equals("fixtureSystems")||!(bean instanceof com.nori.ai.gateway.app.config.GatewaySystemsProperties systems))return bean;
+                // 시스템 간 멱등성은 실제로 둘 다 등록된 입력에서 검사합니다. WM 업무 도구·자료 권한은 만들지 않습니다.
+                var tc=systems.systems().get("TC");var registered=new HashMap<>(systems.systems());var tokenFile=java.nio.file.Path.of(tc.serviceTokenSha256File()).resolveSibling("wm-service-token.sha256");
+                try{java.nio.file.Files.writeString(tokenFile,com.nori.ai.gateway.core.result.AnswerSnapshot.sha(environment.getProperty("aigw.test.wm-service-token",UUID.randomUUID().toString()))+"\n");}catch(java.io.IOException failure){throw new IllegalStateException("추가 시험 시스템 자격 준비 실패",failure);}
+                registered.put("WM",new com.nori.ai.gateway.app.config.GatewaySystemsProperties.SystemConfig("wm-ui-backend",tokenFile.toString(),tc.actorJwksFile(),null,null,List.of(),List.of(),List.of(),List.of(),List.of(),"AI_REVIEW",Map.of(),List.of()));return new com.nori.ai.gateway.app.config.GatewaySystemsProperties(registered);
+            }
+        };}
+    }
     public static final String PDG="a".repeat(64);
     public static final class Observations {
         public final List<JobContext> workflows=new CopyOnWriteArrayList<>();

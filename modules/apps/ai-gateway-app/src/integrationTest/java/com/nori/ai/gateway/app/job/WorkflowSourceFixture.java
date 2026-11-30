@@ -71,7 +71,11 @@ public class WorkflowSourceFixture {
                 } else if(exchange.getRequestURI().getPath().endsWith("/trace")) {
                     lineageTraces.incrementAndGet();long job=Long.parseLong(exchange.getRequestURI().getPath().split("/")[6]);body="sibling nori-tc-gateway @ "+shortSha(Long.toString((job-3)/10))+"\n";
                 } else if(exchange.getRequestURI().getPath().contains("/repository/commits/")) {
-                    commits.incrementAndGet();String shortSha=exchange.getRequestURI().getPath().substring(exchange.getRequestURI().getPath().lastIndexOf('/')+1);body="{\"id\":\""+shortSha+"2".repeat(33)+"\"}";
+                    commits.incrementAndGet();String shortSha=exchange.getRequestURI().getPath().substring(exchange.getRequestURI().getPath().lastIndexOf('/')+1);body="{\"id\":\""+(shortSha.equals("main")?"1".repeat(40):shortSha+"2".repeat(33))+"\"}";
+                } else if(exchange.getRequestURI().getPath().contains("/repository/files/")) {
+                    String path=exchange.getRequestURI().getPath().split("/repository/files/",2)[1];String ref=query(exchange.getRequestURI()).get("ref");
+                    byte[] content=(codeText==null?"검증된 코드 "+ref:codeText).getBytes(StandardCharsets.UTF_8);
+                    body=SchemaContracts.JSON.writeValueAsString(Map.of("file_path",path,"commit_id",ref,"encoding","base64","size",content.length,"content",Base64.getEncoder().encodeToString(content)));
                 } else if(exchange.getRequestURI().getPath().endsWith("/search")) {
                     String ref=query(exchange.getRequestURI()).get("ref");codeRefs.add(ref);codeSearches.add(query(exchange.getRequestURI()).get("search"));body=SchemaContracts.JSON.writeValueAsString(List.of(Map.of("path","src/main/Equipment.java","data",codeText==null?"검증된 코드 "+ref:codeText)));
                 } else throw new AssertionError("등록되지 않은 localhost 시험 경로입니다");

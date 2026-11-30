@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import java.util.*;
 import static org.assertj.core.api.Assertions.*;
 class EvidenceWorkflowContractIT extends P09QueueSupport {
+    @Override protected boolean systemClock(){return true;}
  @Test void concurrentJobsOfOneConversationUseOnlyTheirOwnExecutionLists()throws Exception {
   pauses().hold(PausePointRegistry.Point.DISPATCH_HOLD,"*");
   hooks().arm("actor","first",StandardSystemConfiguration.scenario(TaskType.LIVE_QUERY,Set.of()));var first=accept("actor","first","첫 상태",null,registeredDlg("actor"));

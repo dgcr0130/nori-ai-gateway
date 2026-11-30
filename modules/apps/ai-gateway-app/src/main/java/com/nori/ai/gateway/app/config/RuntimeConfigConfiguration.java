@@ -31,7 +31,7 @@ public class RuntimeConfigConfiguration {
         },readiness,events).httpChanges(http::changed);
     }
     @Bean org.springframework.boot.actuate.info.InfoContributor runtimeHttpInfo(com.nori.ai.gateway.integration.system.HttpOutboundLimiter http){return builder->builder.withDetail("gatewayHttpOutbound",http.snapshot());}
-    @Bean RuntimeConfigReloadService runtimeConfigReloadService(RuntimeConfigCoordinator coordinator,RuntimeReservationRepository reservations,org.springframework.transaction.support.TransactionTemplate tx){
-        return new RuntimeConfigReloadService(coordinator,()->tx.executeWithoutResult(status->reservations.normalizeUnused(256)));
+    @Bean RuntimeConfigReloadService runtimeConfigReloadService(RuntimeConfigCoordinator coordinator,RuntimeReservationRepository reservations,org.springframework.transaction.support.TransactionTemplate tx,org.springframework.beans.factory.ObjectProvider<com.nori.ai.gateway.app.job.recovery.ReadinessGate> readiness){
+        return new RuntimeConfigReloadService(coordinator,()->tx.executeWithoutResult(status->reservations.normalizeUnused(256)),()->readiness.getObject().resumePreparation());
     }
 }

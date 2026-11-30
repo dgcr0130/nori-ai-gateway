@@ -8,18 +8,55 @@ import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.*;
 
 class IdempotentAdmissionIT extends P09QueueSupport {
-    @org.springframework.boot.test.context.TestConfiguration(proxyBeanMethods=false) static class RegisteredSystems {
-        @org.springframework.context.annotation.Bean static org.springframework.beans.factory.config.BeanPostProcessor idempotentSystemRegistration(){return new org.springframework.beans.factory.config.BeanPostProcessor(){
-            @Override public Object postProcessAfterInitialization(Object bean,String name){
-                if(!name.equals("fixtureSystems")||!(bean instanceof com.nori.ai.gateway.app.config.GatewaySystemsProperties systems))return bean;
-                // 시스템 간 멱등성은 실제로 둘 다 등록된 입력에서 검사합니다. WM 업무 도구·자료 권한은 만들지 않습니다.
-                var tc=systems.systems().get("TC");var registered=new HashMap<>(systems.systems());var tokenFile=java.nio.file.Path.of(tc.serviceTokenSha256File()).resolveSibling("wm-service-token.sha256");
-                try{java.nio.file.Files.writeString(tokenFile,com.nori.ai.gateway.core.result.AnswerSnapshot.sha(UUID.randomUUID().toString())+"\n");}catch(java.io.IOException failure){throw new IllegalStateException("추가 시험 시스템 자격 준비 실패",failure);}
-                registered.put("WM",new com.nori.ai.gateway.app.config.GatewaySystemsProperties.SystemConfig("wm-ui-backend",tokenFile.toString(),tc.actorJwksFile(),null,null,List.of(),List.of(),List.of(),List.of(),List.of(),"AI_REVIEW",Map.of(),List.of()));return new com.nori.ai.gateway.app.config.GatewaySystemsProperties(registered);
-            }
-        };}
+    private final String wmServiceToken=UUID.randomUUID().toString();
+    private final SystemOverlap overlap=new SystemOverlap();
+    static final class SystemOverlap {
+        volatile boolean enabled;final CountDownLatch entered=new CountDownLatch(2),release=new CountDownLatch(1);
+        final java.util.concurrent.ConcurrentMap<com.nori.ai.gateway.core.scope.OwnerSystem,Object> blocks=new ConcurrentHashMap<>();
     }
-    @Override protected Class<?>[] extraSources(){return new Class<?>[]{HarnessObservationsEndpoint.class,RegisteredSystems.class};}
+    @org.springframework.boot.test.context.TestConfiguration(proxyBeanMethods=false) static class ObserveSystems {
+        @org.springframework.context.annotation.Bean static org.springframework.beans.factory.config.BeanPostProcessor actualHelpStageOverlap(org.springframework.core.env.ConfigurableEnvironment environment){
+            var state=(SystemOverlap)((org.springframework.core.env.MapPropertySource)environment.getPropertySources().get("defaultProperties")).getSource().get("p09.system-overlap");
+            return new org.springframework.beans.factory.config.BeanPostProcessor(){
+                @Override public Object postProcessAfterInitialization(Object bean,String name){
+                    if(!(bean instanceof com.nori.ai.gateway.core.blocks.GeneralQueryHelpBuilder help))return bean;
+                    var actual=org.mockito.Mockito.spy(help);
+                    org.mockito.Mockito.doAnswer(call->{var result=call.callRealMethod();if(state.enabled){var view=call.getArgument(0,com.nori.ai.gateway.core.registry.RegistryView.class);state.blocks.put(view.ownerSystem(),result);state.entered.countDown();state.release.await();}return result;}).when(actual).build(org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.anySet());
+                    return actual;
+                }
+            };
+        }
+    }
+    @Override protected Map<String,Object> extraApplicationProperties(){var properties=new HashMap<String,Object>(super.extraApplicationProperties());properties.put("aigw.test.register-wm-system",true);properties.put("aigw.test.wm-service-token",wmServiceToken);properties.put("p09.system-overlap",overlap);return properties;}
+    @Override protected Class<?>[] extraSources(){return new Class<?>[]{HarnessObservationsEndpoint.class,P09TestPorts.RegisteredSystems.class,ObserveSystems.class};}
+    private java.net.http.HttpResponse<String> systemHttp(java.net.http.HttpClient client,boolean wm,String method,String path,String actor,Object body,String key)throws Exception{
+        var identity=new HashMap<String,Object>(claims(actor,method.equals("POST")?dlg():null));
+        if(wm){identity.put("iss","wm-ui-backend");identity.put("sys","WM");identity.put("perm",List.of());}
+        var request=java.net.http.HttpRequest.newBuilder(uri(path)).timeout(Duration.ofSeconds(15)).header("Authorization","Bearer "+(wm?wmServiceToken:serviceToken)).header("X-Actor-Assertion",signer.sign(identity,clock().instant())).header("Content-Type","application/json");
+        if(key!=null)request.header("Idempotency-Key",key);
+        request.method(method,body==null?java.net.http.HttpRequest.BodyPublishers.noBody():java.net.http.HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)));
+        return client.send(request.build(),java.net.http.HttpResponse.BodyHandlers.ofString());
+    }
+    @Test void twoSystemsReachTheRealWorkflowStageTogetherAndKeepOwnerConversationAndResultsIsolated()throws Exception{
+        pauses().hold(PausePointRegistry.Point.DISPATCH_HOLD,"*");var runtime=context.getBean(com.nori.ai.gateway.persistence.queue.RuntimeConfigRepository.class);String revision=RuntimeTestSnapshots.prepare(context,"two-systems-"+UUID.randomUUID(),2,4,60,180);
+        assertThat(runtime.begin(revision,revision,runtime.snapshot().version(),revision,null)).isTrue();assertThat(runtime.activateTarget(revision,0,new com.nori.ai.gateway.persistence.queue.RuntimeConfigRepository.Ack(revision,0,revision,"c".repeat(64),"a".repeat(64)))).isTrue();
+        String actor="shared-system-owner";overlap.enabled=true;
+        for(String key:List.of("tc-overlap","wm-overlap"))hooks().arm(actor,key,StandardSystemConfiguration.scenario(com.nori.ai.gateway.core.registry.TaskType.GENERAL_QUERY,Set.of()));
+        try(var client=java.net.http.HttpClient.newHttpClient()){
+            var tc=systemHttp(client,false,"POST","/v1/query",actor,Map.of("query","TC 기능 범위 질문"),"tc-overlap");var wm=systemHttp(client,true,"POST","/v1/query",actor,Map.of("query","WM 기능 범위 질문"),"wm-overlap");assertThat(tc.statusCode()).isEqualTo(202);assertThat(wm.statusCode()).isEqualTo(202);
+            var tcInput=json.readTree(tc.body());var wmInput=json.readTree(wm.body());String tcJob=tcInput.path("jobId").asString(),wmJob=wmInput.path("jobId").asString();assertThat(tcJob).isNotEqualTo(wmJob);assertThat(tcInput.path("conversationId").asString()).isNotEqualTo(wmInput.path("conversationId").asString());
+            pauses().release(PausePointRegistry.Point.DISPATCH_HOLD,"*");assertThat(overlap.entered.await(15,TimeUnit.SECONDS)).as("실제 core Workflow의 도움말 조립 단계 두 실행").isTrue();
+            assertThat(overlap.blocks.keySet()).containsExactlyInAnyOrder(com.nori.ai.gateway.core.scope.OwnerSystem.TC,com.nori.ai.gateway.core.scope.OwnerSystem.WM);assertThat(state(tcJob)).isEqualTo("RUNNING");assertThat(state(wmJob)).isEqualTo("RUNNING");assertThat(context.getBean(SlotLedger.class).activeCount()).isEqualTo(2);
+            for(var expected:Map.of(tcJob,Map.of("owner_system","TC","actor_ref",actor,"conversation_id",tcInput.path("conversationId").asString()),wmJob,Map.of("owner_system","WM","actor_ref",actor,"conversation_id",wmInput.path("conversationId").asString())).entrySet())assertThat(jdbc().sql("SELECT owner_system,actor_ref,conversation_id FROM gw.job WHERE id=:id").param("id",expected.getKey()).query().singleRow()).containsAllEntriesOf(expected.getValue());
+            overlap.release.countDown();await(()->state(tcJob).equals("SUCCEEDED")&&state(wmJob).equals("SUCCEEDED")&&context.getBean(SlotLedger.class).activeCount()==0);
+            var tcResult=systemHttp(client,false,"GET","/v1/analyses/"+tcJob,actor,null,null);var wmResult=systemHttp(client,true,"GET","/v1/analyses/"+wmJob,actor,null,null);assertThat(tcResult.statusCode()).isEqualTo(200);assertThat(wmResult.statusCode()).isEqualTo(200);
+            var tcBody=json.readTree(tcResult.body());var wmBody=json.readTree(wmResult.body());assertThat(tcBody.path("jobId").asString()).isEqualTo(tcJob);assertThat(wmBody.path("jobId").asString()).isEqualTo(wmJob);assertThat(tcBody.path("result").path("status").asString()).isEqualTo("SUCCESS");assertThat(wmBody.path("result").path("status").asString()).isEqualTo("SUCCESS");
+            assertThat(tcBody.path("result").path("payload").path("blocks").get(0).path("content").path("rows").isEmpty()).isFalse();assertThat(wmBody.path("result").path("payload").path("blocks").get(0).path("content").path("rows").isEmpty()).isTrue();
+            for(var request:List.of(systemHttp(client,true,"GET","/v1/analyses/"+tcJob,actor,null,null),systemHttp(client,false,"GET","/v1/analyses/"+wmJob,actor,null,null))){assertThat(request.statusCode()).isEqualTo(404);assertThat(request.body()).isEmpty();}
+            assertThat(jdbc().sql("SELECT sum(held) FROM gw.capacity_pool").query(Long.class).single()).isZero();assertThat(calls().requests).isEmpty();
+            System.out.println("P09_SYSTEM_WORKFLOW owners=TC,WM overlap=2 results=2 ownerGet200=2 crossSystem404=2 inference=disabled actualBusiness=false");
+        }finally{overlap.release.countDown();}
+    }
     @Test void duplicateConflictExpiredAndCrossIdentityAreDistinct()throws Exception{
         pauses().hold(PausePointRegistry.Point.DISPATCH_HOLD,"*");String delegation=dlg();var first=accept("actor","same","질문",null,delegation);
         var before=counts();var again=accept("actor","same","질문",null,dlg());assertThat(again.jobId()).isEqualTo(first.jobId());assertThat(counts()).isEqualTo(before);

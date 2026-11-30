@@ -51,6 +51,20 @@ public abstract class StackContextSupport {
     @org.springframework.boot.test.context.TestConfiguration(proxyBeanMethods = false)
     public static class LocalSourceIsolation {
         @org.springframework.context.annotation.Bean
+        com.nori.ai.gateway.app.job.recovery.ReadinessPrecondition executionSnapshotFixture(ConfigurableApplicationContext context) {
+            return new com.nori.ai.gateway.app.job.recovery.ReadinessPrecondition(){
+                public int order(){return -1;}
+                public void run(){
+                    var repository=context.getBean(com.nori.ai.gateway.persistence.queue.RuntimeConfigRepository.class);var revision=repository.snapshot().revision();
+                    if(!"test-runtime".equals(revision)||com.nori.ai.gateway.core.registry.SchemaContracts.JSON.readTree(repository.revisionDocument(revision)).has("capacity"))return;
+                    var sizes=context.getBean(org.springframework.jdbc.core.simple.JdbcClient.class).sql("SELECT desired_jobs,desired_admission FROM gw.config_revision WHERE revision=:revision").param("revision",revision).query().singleRow();
+                    long jobs=((Number)sizes.get("desired_jobs")).longValue(),queued=((Number)sizes.get("desired_admission")).longValue()-jobs;
+                    // 실제 시스템/문서 선언을 복구 판정 뒤, 문서 초기화 전에 고정합니다. placeholder를 실행 설정으로 쓰지 않습니다.
+                    com.nori.ai.gateway.app.job.RuntimeTestSnapshots.activate(context,jobs,queued);
+                }
+            };
+        }
+        @org.springframework.context.annotation.Bean
         static org.springframework.beans.factory.config.BeanFactoryPostProcessor isolateMonitoringClients(org.springframework.core.env.Environment environment) {
             return beans -> {
                 // 기존 LLM_STUB/전송 회귀는 명시적 legacy 대역입니다. 전역 추론권은 P04의 profile+실제 PG 시험이 검증합니다.
@@ -93,6 +107,8 @@ public abstract class StackContextSupport {
         properties.put("aigw.test.production-source-clients", productionSourceClients());
         if (applicationType() == WebApplicationType.SERVLET) { properties.put("server.address","127.0.0.1"); properties.put("server.port",0); }
         var arguments = new java.util.ArrayList<>(List.of(
+                // 셸의 DEBUG=release도 Boot의 SQL DEBUG를 켜므로 시험의 출력 조건을 명시합니다.
+                "--debug=false", "--trace=false",
                 "--spring.flyway.enabled=false",
                 "--spring.config.import=optional:file:config/ai-gateway-db.properties",
                 "--ai.gateway.recovery.restore-mode=" + properties.getOrDefault("ai.gateway.recovery.restore-mode",false),
@@ -122,7 +138,11 @@ public abstract class StackContextSupport {
     }
 
     @AfterEach protected void close() {
-        try { if (context != null) context.close(); }
-        finally { if (database != null) database.close(); }
+        try { closeApplication(); }
+        finally { if (database != null) { database.close(); database=null; } }
+    }
+    /** 닫힌 context를 이전 시험 인스턴스의 필드에 계속 보유하지 않습니다. */
+    protected void closeApplication() {
+        if(context!=null){context.close();context=null;}
     }
 }

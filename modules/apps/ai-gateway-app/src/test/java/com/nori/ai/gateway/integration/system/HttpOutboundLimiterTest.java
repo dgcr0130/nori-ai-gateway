@@ -58,4 +58,18 @@ class HttpOutboundLimiterTest {
             var lateClient=HttpClient.newHttpClient();assertThat(limiter.attach(lateClient,permit)).isFalse();limiter.releaseWhenTerminated(lateClient,permit);assertThat(lateClient.isTerminated()).isTrue();
         }finally{release.countDown();server.stop(0);serverThreads.shutdownNow();assertThat(serverThreads.awaitTermination(5,TimeUnit.SECONDS)).isTrue();client.shutdownNow();limiter.close();}
     }
+    @Test void interruptedAndExpiredCallersDoNotWaitForAnotherCallersSettingsIo()throws Exception{
+        var entered=new CountDownLatch(1);var release=new CountDownLatch(1);
+        try(var limiter=new HttpOutboundLimiter(system->{entered.countDown();try{release.await();}catch(InterruptedException stopped){Thread.currentThread().interrupt();throw new IllegalStateException(stopped);}return Optional.empty();});var callers=Executors.newVirtualThreadPerTaskExecutor()){
+            var first=callers.submit(()->limiter.acquire(OwnerSystem.TC,endpoint(1,2),new CancellationToken(),CLOCK.instant().plusSeconds(5),CLOCK));
+            try{
+                assertThat(entered.await(5,TimeUnit.SECONDS)).isTrue();var failure=new AtomicReference<Throwable>();var stopped=new CountDownLatch(1);
+                var interrupted=Thread.ofVirtual().start(()->{try{limiter.acquire(OwnerSystem.TC,endpoint(1,2),new CancellationToken(),CLOCK.instant().plusSeconds(5),CLOCK);}catch(Throwable expected){failure.set(expected);}finally{stopped.countDown();}});
+                interrupted.interrupt();assertThat(stopped.await(5,TimeUnit.SECONDS)).isTrue();assertThat(failure.get()).isInstanceOf(HttpOutboundLimiter.Expired.class);
+                var expired=callers.submit(()->limiter.acquire(OwnerSystem.TC,endpoint(1,2),new CancellationToken(),CLOCK.instant().plusMillis(50),CLOCK));
+                assertThatThrownBy(()->expired.get(5,TimeUnit.SECONDS)).hasCauseInstanceOf(HttpOutboundLimiter.Expired.class);
+            }finally{release.countDown();}
+            try(var permit=first.get(5,TimeUnit.SECONDS)){assertThat(active(limiter)).isOne();permit.close();permit.close();assertThat(active(limiter)).isZero();}
+        }finally{release.countDown();}
+    }
 }

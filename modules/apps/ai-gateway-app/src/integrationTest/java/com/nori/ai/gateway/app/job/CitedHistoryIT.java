@@ -25,6 +25,11 @@ class CitedHistoryIT extends LlmStubSupport {
     private static final String SECOND="저장한 아이디를 지우려면 아이디 저장을 끈다.";
     private static final String BODY=FIRST+"\n"+SECOND;
     private static final String FOLLOW="그 설정에서 기억한 값을 지우려면 어떻게 하나요?";
+    @Override protected Map<String,Object> extraApplicationProperties(){
+        var values=new HashMap<String,Object>(super.extraApplicationProperties());
+        // 긴 이력의 CLASSIFY 축소만 검사합니다. 첫 답변의 중복 요구 digest가 COMPOSER 예산을 먼저 소진하지 않게 합니다.
+        values.put("ai.gateway.llm.contextTokens",12288);values.put("ai.gateway.llm.budgets.compose.inputTokens",8192);values.put("ai.gateway.llm.evidenceTokens",8192);return values;
+    }
 
     @BeforeEach void embeddingBatchMatchesTheActualSearchAndQuestionInputs() {
         // 검색식과 원래 질문이 다르면 실제 검색은 두 벡터를 요구합니다. 기본 단건 대역을 이 fixture에만 확장합니다.
@@ -83,7 +88,11 @@ class CitedHistoryIT extends LlmStubSupport {
         seed("a".repeat(64),Set.of("AI_DOC_READ"));var prior=first("fresh-first","로그인 화면 아이디 저장은 무엇인가요?",null);
         pauses().hold(PausePointRegistry.Point.BEFORE_COMPOSER,"*");var job=follow("fresh-follow",prior.conversationId(),"H1",Optional.empty());
         assertThat(pauses().awaitReached(PausePointRegistry.Point.BEFORE_COMPOSER,"*",Duration.ofSeconds(15))).isTrue();
-        try {seed(mutation.equals("revision")?"b".repeat(64):"a".repeat(64),mutation.equals("permission")?Set.of("AI_ADMIN_DOC_READ"):Set.of("AI_DOC_READ"));}
+        try {
+            seed(mutation.equals("revision")?"b".repeat(64):"a".repeat(64),mutation.equals("permission")?Set.of("AI_ADMIN_DOC_READ"):Set.of("AI_DOC_READ"));
+            var key=com.nori.ai.gateway.core.knowledge.DocumentReferences.key(scope("actor").boundSystem(),new DocumentLocation("fixture-bucket","rag/context.md","a".repeat(64),"로그인 화면",3,5));
+            assertThat(context.getBean(com.nori.ai.gateway.core.result.KnowledgeDocumentStateReader.class).states(scope("actor").perm(),Set.of(key))).containsEntry(key,com.nori.ai.gateway.core.result.KnowledgeDocumentStateReader.State.UNAVAILABLE);
+        }
         finally {pauses().release(PausePointRegistry.Point.BEFORE_COMPOSER,"*");}
         assertSucceeded(job);assertThat(payload(job.jobId()).path("answer").path("kind").asString()).isEqualTo("NO_EVIDENCE");
         assertThat(scripts().scriptedCalls(job.jobId(),CallType.COMPOSER)).isZero();

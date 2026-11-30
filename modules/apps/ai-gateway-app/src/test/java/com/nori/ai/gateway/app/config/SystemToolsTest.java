@@ -27,7 +27,8 @@ class SystemToolsTest {
         assertThat(SchemaContracts.matches(logs.inputSchema(),SchemaContracts.parse("{\"app\":\"third\"}"))).isFalse();
         var trace=definitions.get(2);assertThat(trace.requiredPermission()).containsExactly("AI_TRACE_READ");
         assertThat(SchemaContracts.matches(trace.inputSchema(),SchemaContracts.parse("{\"from\":null,\"to\":null}"))).isTrue();
-        for(String input:List.of("{\"targetRef\":\"eqp\"}","{\"q\":\"query\"}","{\"service\":\"first\"}"))assertThat(SchemaContracts.matches(trace.inputSchema(),SchemaContracts.parse(input))).isFalse();
+        for(String input:List.of("{\"targetRef\":\"eqp\"}","{\"q\":\"query\"}"))assertThat(SchemaContracts.matches(trace.inputSchema(),SchemaContracts.parse(input))).isFalse();
+        assertThat(SchemaContracts.matches(trace.inputSchema(),SchemaContracts.parse("{\"service\":\"first\"}"))).isTrue();
         assertThat(definitions.get(3).requiredPermission()).containsExactly("AI_CODE_READ");
         assertThat(SystemTools.manifests(new GatewaySystemsProperties(Map.of("NEW",system(false))))).extracting(CapabilityManifest::toolId).containsExactly("data.read");
         assertThat(SystemTools.manifests(new GatewaySystemsProperties(Map.of()))).isEmpty();
@@ -36,6 +37,8 @@ class SystemToolsTest {
         new ApplicationContextRunner().withUserConfiguration(SystemQueryConfiguration.class)
             .withBean(GatewaySystemsProperties.class,()->new GatewaySystemsProperties(Map.of("NEW",system(false))))
             .withBean(Clock.class,Clock::systemUTC).withBean(com.nori.ai.gateway.core.sanitize.ContentSanitizer.class,com.nori.ai.gateway.core.sanitize.ContentSanitizer::new)
+            .withBean(com.nori.ai.gateway.core.port.ToolCallGate.class,()->com.nori.ai.gateway.core.port.ToolCallGate.UNAVAILABLE)
+            .withBean(com.nori.ai.gateway.persistence.queue.RuntimeConfigRepository.class,()->org.mockito.Mockito.mock(com.nori.ai.gateway.persistence.queue.RuntimeConfigRepository.class))
             .run(context->{assertThat(context).hasNotFailed().hasSingleBean(com.nori.ai.gateway.core.port.SystemQueryPort.class);
                 assertThat(context.getBean(SystemQuerySettings.class).find(OwnerSystem.valueOf("NEW"))).isPresent();});
     }

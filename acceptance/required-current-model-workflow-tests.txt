@@ -1,0 +1,2 @@
+# 현재 정본 모델을 호출하는 별도 live Workflow 집합입니다. MODEL_CONTRACT/REMOTE_CONCURRENCY와 구별합니다.
+:apps:ai-gateway-app com.nori.ai.gateway.app.job.CurrentModelWorkflowIT,com.nori.ai.gateway.app.golden.LlmGoldenClassificationTest,com.nori.ai.gateway.app.golden.LlmGoldenCompositionTest

@@ -11,6 +11,8 @@ import org.junit.jupiter.api.*;
 import static org.assertj.core.api.Assertions.*;
 
 class ApiInputIT extends ApiWebSupport {
+    @Override protected Class<?>[] extraSources(){return new Class<?>[]{HarnessObservationsEndpoint.class,P09TestPorts.RegisteredSystems.class};}
+    @Override protected Map<String,Object> extraApplicationProperties(){var properties=new HashMap<String,Object>(super.extraApplicationProperties());properties.put("aigw.test.register-wm-system",true);return properties;}
     @Test @Tag("AC-18-RESUME") void sameClockConversationKeepsTwoExactInputsAndReplayDoesNotMutateThem() throws Exception {
         pauses().hold(PausePointRegistry.Point.DISPATCH_HOLD,"*");
         var created=request("POST","/v1/conversations","actor",Map.of(),null,false);assertThat(created.statusCode()).isEqualTo(201);

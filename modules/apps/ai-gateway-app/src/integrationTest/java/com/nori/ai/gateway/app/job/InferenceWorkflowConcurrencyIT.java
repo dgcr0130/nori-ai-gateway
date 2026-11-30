@@ -20,6 +20,7 @@ class InferenceWorkflowConcurrencyIT extends P09QueueSupport {
     @Override protected long runtimeQueued(){return 20;}
     @Override protected Map<String,Object> extraApplicationProperties(){
         var properties=new HashMap<String,Object>(super.extraApplicationProperties());
+        properties.put("ai.gateway.test-hooks.clock.mode","SYSTEM");
         try{for(var source:new org.springframework.boot.env.YamlPropertySourceLoader().load("profile",new org.springframework.core.io.FileSystemResource(Path.of(System.getProperty("aigw.rootDir"),"config/ai-gateway.yaml"))))for(String key:((org.springframework.core.env.EnumerablePropertySource<?>)source).getPropertyNames())if(key.startsWith("ai.gateway.inference."))properties.put(key,source.getProperty(key));}catch(java.io.IOException failure){throw new IllegalStateException(failure);}
         properties.put("ai.gateway.inference.profiles.generation.tc-chat-current.serverModel","qwen3:4b");properties.put("ai.gateway.inference.profiles.embedding.tc-embedding-current.serverModel","bge-m3");properties.put("ai.gateway.inference.profiles.embedding.tc-embedding-current.dimensions",3);
         properties.put("ai.gateway.inference.generation.endpoints[0].baseUrl",inference.baseUrl()+"/v1");properties.put("ai.gateway.inference.embedding.endpoints[0].baseUrl",inference.baseUrl()+"/v1");properties.put("ai.gateway.capacity.max-running-jobs",5);properties.put("ai.gateway.capacity.queued-depth",20);return properties;

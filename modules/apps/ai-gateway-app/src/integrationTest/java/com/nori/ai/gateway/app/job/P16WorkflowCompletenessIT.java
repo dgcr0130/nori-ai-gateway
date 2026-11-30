@@ -9,6 +9,7 @@ import static org.assertj.core.api.Assertions.*;
 
 /** 실제 앱·PG·Mock·loopback Source를 묶어 새 READ와 단일 거부 경계가 terminal까지 보존되는지 검사합니다. */
 class P16WorkflowCompletenessIT extends P09QueueSupport {
+    @Override protected boolean systemClock(){return true;}
     @Override protected Class<?>[] extraSources(){return new Class<?>[]{HarnessObservationsEndpoint.class,WorkflowSourceFixture.class};}
     @Override protected Map<String,Object> claims(String actor,String dlg){var values=new HashMap<>(super.claims(actor,dlg));values.put("perm",List.of("EQP_READ","COMM_LOG_READ","DLQ_READ","AI_LOG_READ","AI_TRACE_READ","AI_CODE_READ"));return values;}
     @Override protected com.nori.ai.gateway.core.scope.VerifiedSystemScope scope(String actor){var old=super.scope(actor);return new com.nori.ai.gateway.core.scope.VerifiedSystemScope(old.boundSystem(),old.authenticatedServiceRef(),old.actorRef(),old.sub(),Set.of("EQP_READ","COMM_LOG_READ","DLQ_READ","AI_LOG_READ","AI_TRACE_READ","AI_CODE_READ"),old.pdg(),old.issuedAt(),old.expiresAt(),old.requestId());}
@@ -20,7 +21,7 @@ class P16WorkflowCompletenessIT extends P09QueueSupport {
     }
     private tools.jackson.databind.JsonNode payload(String job){return json.readTree(jdbc().sql("SELECT payload::text FROM gw.result WHERE job_id=:id").param("id",job).query(String.class).single());}
     @Test void oneStandardReadPreservesWarningsNanosecondRangeAndRemainsUncached()throws Exception {
-        context.getBean(StandardSystemStub.class).select("comm-trim");String job=run("comm-trim",Map.of());
+        context.getBean(StandardSystemStub.class).retentionCutoff=NOW.minusSeconds(600);context.getBean(StandardSystemStub.class).select("comm-trim");String job=run("comm-trim",Map.of());
         assertThat(calls().count("getEqpSnapshot")).isOne();assertThat(calls().count("getCommLogs")).isOne();
         var stored=json.readTree(jdbc().sql("SELECT payload::text FROM gw.tool_execution WHERE job_id=:id AND capability_id='tc.commLogs.search'").param("id",job).query(String.class).single()).path("result");
         assertThat(stored.path("warnings").toString()).contains("RETENTION_UNVERIFIED");

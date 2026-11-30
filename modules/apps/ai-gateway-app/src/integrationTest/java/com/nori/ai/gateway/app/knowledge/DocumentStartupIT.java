@@ -27,8 +27,10 @@ class DocumentStartupIT extends StackContextSupport {
     volatile boolean failQuestionEmbedding;
     final List<String> embeddings=new CopyOnWriteArrayList<>();
     @BeforeEach void localServices() throws Exception {
-        tokenizer=new HfTokenizerCounter(InferenceFixtures.settings("http://127.0.0.1:1/v1"));
-        int prompt=tokenizer.countText(InferenceFixtures.renderer().render(List.of(new ChatMessage(ChatMessage.Role.USER,"응답"))));int completion=tokenizer.countText("예");
+        var environment=new org.springframework.core.env.StandardEnvironment();environment.getPropertySources().remove("systemProperties");environment.getPropertySources().remove("systemEnvironment");
+        for(var source:new org.springframework.boot.env.YamlPropertySourceLoader().load("fixture-profile",new org.springframework.core.io.FileSystemResource(Path.of(System.getProperty("aigw.rootDir"),"config/ai-gateway.yaml"))))environment.getPropertySources().addLast(source);
+        var settings=com.nori.ai.gateway.integration.inference.ModelProfileSettings.settings(com.nori.ai.gateway.integration.inference.ModelProfileSettings.selected(environment));tokenizer=new HfTokenizerCounter(settings);
+        int prompt=tokenizer.countText(new com.nori.ai.gateway.integration.tokenizer.ConfiguredChatTemplateRenderer(settings.tokenCounting().template()).render(List.of(new ChatMessage(ChatMessage.Role.USER,"응답"))));int completion=tokenizer.countText("예");
         server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
         server.createContext("/",exchange->{
             String path=exchange.getRequestURI().getPath();String input=new String(exchange.getRequestBody().readAllBytes(),StandardCharsets.UTF_8);String body;int status=200;
@@ -47,11 +49,21 @@ class DocumentStartupIT extends StackContextSupport {
     @Override protected Map<String,Object> extraApplicationProperties() {
         try {
             var access=securityDirectory.resolve("document-access");var secret=securityDirectory.resolve("document-secret");Files.writeString(access,"fixture-access");Files.writeString(secret,"fixture-secret");
-            return Map.of("ai.gateway.inference.mode","enabled","ai.gateway.llm.baseUrl",base()+"/v1","ai.gateway.documents.s3Endpoint",base(),
-                "ai.gateway.documents.accessKeyFile",access.toString(),"ai.gateway.documents.secretKeyFile",secret.toString(),"test.document-prefix","rag/","ai.gateway.llm.embeddingModel",embeddingModel);
+            var values=new HashMap<String,Object>();
+            for(var source:new org.springframework.boot.env.YamlPropertySourceLoader().load("fixture-profile",new org.springframework.core.io.FileSystemResource(Path.of(System.getProperty("aigw.rootDir"),"config/ai-gateway.yaml"))))
+                for(String key:((org.springframework.core.env.EnumerablePropertySource<?>)source).getPropertyNames())if(key.startsWith("ai.gateway.inference."))values.put(key,source.getProperty(key));
+            values.put("ai.gateway.inference.profiles.generation.tc-chat-current.serverModel","qwen3:4b");values.put("ai.gateway.inference.profiles.embedding.tc-embedding-current.serverModel",embeddingModel);
+            values.put("ai.gateway.inference.profiles.embedding.tc-embedding-current.dimensions",embeddingVector.split(",").length);
+            for(String role:List.of("generation","embedding"))values.put("ai.gateway.inference."+role+".endpoints[0].baseUrl",base()+"/v1");
+            values.putAll(Map.of("ai.gateway.documents.s3Endpoint",base(),"ai.gateway.documents.accessKeyFile",access.toString(),"ai.gateway.documents.secretKeyFile",secret.toString(),"test.document-prefix","rag/"));return values;
         } catch(java.io.IOException failure) {throw new IllegalStateException("시험 자격 파일을 만들 수 없습니다");}
     }
     private String base() {return "http://127.0.0.1:"+server.getAddress().getPort();}
+    @Override protected void startApplication(Class<?>... sources){
+        super.startApplication(sources);
+        // 최초 probe는 저장 fixture보다 빠를 수 있습니다. 전역 검색 client도 준비된 동일 revision으로 확인합니다.
+        var readiness=context.getBean(com.nori.ai.gateway.integration.inference.InferenceReadinessService.class);readiness.refresh();readiness.stop();
+    }
     private JdbcClient jdbc() {return context.getBean(JdbcClient.class);}
     private com.nori.ai.gateway.core.scope.VerifiedSystemScope scope() {return context.getBean(ScopeAssembler.class).forDocumentStartup(OwnerSystem.TC,context.getBean(SecurityCredentialFiles.class));}
     @Test void actualStartupMasksStoresAndBuildsLuceneThenRestartChangesRevisionAndCleansInactiveWithoutDeletingSnapshot() throws Exception {
@@ -65,7 +77,7 @@ class DocumentStartupIT extends StackContextSupport {
         assertThat(context.getBean(DocumentIndexRepository.class).currentRevision(scope(),"fixture-bucket","rag/a.md")).contains(first);
         context.close();context=null;startApplication();
         var second=context.getBean(DocumentIndexRepository.class).currentRevision(scope(),"fixture-bucket","rag/a.md").orElseThrow();assertThat(second).isNotEqualTo(first);
-        assertThat(jdbc().sql("SELECT count(*) FROM kn.index_set WHERE state='INACTIVE'").query(Integer.class).single()).isOne();
+        assertThat(jdbc().sql("SELECT count(*) FROM kn.index_set WHERE state='INACTIVE'").query(Integer.class).single()).isZero();
         context.close();context=null;empty=true;startApplication();
         assertThat(context.getBean(ReadinessGate.class).ready()).isTrue();assertThat(context.getBean(DocumentIndexRepository.class).currentRevision(scope(),"fixture-bucket","rag/a.md")).isEmpty();
         assertThat(jdbc().sql("SELECT count(*) FROM kn.document WHERE revision=:old").param("old",first).query(Integer.class).single()).isZero();
@@ -96,12 +108,20 @@ class DocumentStartupIT extends StackContextSupport {
         Object action=cause.equals("DOCUMENT")?Map.of("note","문서 보완","locations",List.of(location)):Map.of("terms",Map.of("T3","설비 코드"),"correctAnswer",Map.of("sentences",List.of(Map.of("text","설비 T3 코드는 100입니다.","citations",List.of(1)))),"expectedFacts",List.of("100"),"locations",List.of(location));
         context.getBean(com.nori.ai.gateway.core.feedback.FeedbackService.class).resolve(reviewer(),feedback,com.nori.ai.gateway.core.registry.SchemaContracts.JSON.valueToTree(Map.of("version",1,"cause",cause,"action",action)),Map.of("T3","초기 풀이"));return feedback;
     }
-    @Test void reviewedAnswersAndGlossarySurviveRestartWhileEmbeddingReplacementRevisionAndReopenExcludeOldMaterial() {
+    private void stageEmbeddingReplacement()throws Exception {
+        var repository=context.getBean(com.nori.ai.gateway.persistence.queue.RuntimeConfigRepository.class);
+        var gateway=com.nori.ai.gateway.core.registry.SchemaContracts.JSON.readValue(repository.revisionDocument(repository.snapshot().revision()),new tools.jackson.core.type.TypeReference<Map<String,Object>>(){});
+        var environment=new org.springframework.core.env.StandardEnvironment();environment.getPropertySources().remove("systemProperties");environment.getPropertySources().remove("systemEnvironment");environment.getPropertySources().addFirst(new org.springframework.core.env.MapPropertySource("replacement",extraApplicationProperties()));
+        gateway.put("inference",com.nori.ai.gateway.integration.inference.ModelProfileSettings.inferenceIdentity(environment));gateway.put("derivationContractVersion",3);gateway.put("deployment",Map.of("replicas",1));
+        var input=securityDirectory.resolve("replacement-runtime.yaml");Files.writeString(input,com.nori.ai.gateway.core.registry.SchemaContracts.JSON.writeValueAsString(Map.of("ai",Map.of("gateway",gateway))));
+        com.nori.ai.gateway.app.config.RuntimeConfigCoordinator.stage(com.nori.ai.gateway.app.config.RuntimeConfigDocument.read(input),new com.nori.ai.gateway.app.config.RuntimeConfigCoordinator.Source("document-model-replacement","fixture","pipeline","job","commit"),repository,repository.snapshot().version());
+    }
+    @Test void reviewedAnswersAndGlossarySurviveRestartWhileEmbeddingReplacementRevisionAndReopenExcludeOldMaterial()throws Exception {
         raw="# 운영\n\n## 설정\n\n설비 T3 코드는 100입니다.\n";start();var answer=reviewed("RETRIEVAL");var document=reviewed("DOCUMENT");
         var query=context.getBean(com.nori.ai.gateway.core.knowledge.DocumentSearch.class);
         assertThat(query.search(reviewer(),"설비 T3 코드",List.of(),com.nori.ai.gateway.core.knowledge.SearchSettings.defaults()).verified()).hasSize(1);
         assertThat(query.search(scope(),"설비 T3 코드",List.of(),com.nori.ai.gateway.core.knowledge.SearchSettings.defaults()).verified()).isEmpty();
-        embeddingModel="replacement-model";embeddingVector="[4,5]";context.close();context=null;startApplication();
+        embeddingModel="replacement-model";embeddingVector="[4,5]";stageEmbeddingReplacement();context.close();context=null;startApplication();context.getBean(com.nori.ai.gateway.app.config.RuntimeConfigReloadService.class).reloadNow();
         assertThat(context.getBean(ReadinessGate.class).ready()).isTrue();var indexes=context.getBean(DocumentIndexRepository.class);var state=indexes.searchState(reviewer()).orElseThrow();
         assertThat(state.dimension()).isEqualTo(2);assertThat(state.answers()).singleElement().satisfies(a->assertThat(a.embedding()).containsExactly(4,5));
         assertThat(jdbc().sql("SELECT embedding_model||':'||embedding_dimension||':'||config_sha256 FROM kn.verified_answer WHERE active").query(String.class).single()).isEqualTo("replacement-model:2:"+state.configSha256());
@@ -115,6 +135,11 @@ class DocumentStartupIT extends StackContextSupport {
     }
     @Test void activeReviewedAnswerEmbeddingFailureOnRestartKeepsOldBundleAndClosesReadiness() {
         raw="# 운영\n\n## 설정\n\n설비 T3 코드는 100입니다.\n";start();reviewed("RETRIEVAL");UUID active=context.getBean(DocumentIndexRepository.class).searchState(reviewer()).orElseThrow().id();
+        // 같은 공간·본문의 cache hit는 정상 재사용입니다. 이 case는 실제 재임베딩 실패 경로를 명시합니다.
+        var space=context.getBean(DocumentIndexRepository.class).searchState(reviewer()).orElseThrow().space();
+        jdbc().sql("DELETE FROM kn.vector_cache WHERE system_id='TC' AND vector_key=:key").param("key",space.key("설비 T3 코드")).update();
+        assertThat(jdbc().sql("SELECT count(*) FROM kn.vector_cache WHERE system_id='TC' AND vector_key=:key").param("key",space.key("설비 T3 코드")).query(Long.class).single()).isZero();
+        assertThat(jdbc().sql("UPDATE kn.verified_answer SET vector_key=NULL WHERE system_id='TC' AND active AND question_masked='설비 T3 코드'").update()).isOne();
         context.close();context=null;failQuestionEmbedding=true;startApplication();assertThat(context.getBean(ReadinessGate.class).ready()).isFalse();assertThat(context.getBean(com.nori.ai.gateway.app.job.JobDispatcher.class).started()).isFalse();
         assertThat(jdbc().sql("SELECT id FROM kn.index_set WHERE state='ACTIVE'").query(UUID.class).single()).isEqualTo(active);assertThat(context.getBean(MemoryDocumentKeywordIndex.class).activeBundle(scope())).isEmpty();
     }

@@ -45,7 +45,7 @@ class EnglishLiteralAnswerIT extends LlmStubSupport {
     @Test void sourceValidatedUnrelatedKoreanSaveSuccessCannotSatisfyExplicitEnglishOutput() throws Exception {
         seed("저장 검증 성공 안내가 나타난다.");var job=run("literal-missing","저장 검증 성공 안내가 나타난다.");
         var answer=payload(job.jobId()).path("answer");assertThat(result(job.jobId())).containsEntry("status","SUCCESS").containsEntry("error_code",null);
-        assertThat(answer.path("kind").asString()).isEqualTo("PARTIAL");assertThat(answer.path("text").asString()).isEqualTo("확인된 조회 결과를 문장으로 정리하지 못했습니다. 참고 자료의 근거 원문을 확인해 주세요.");assertThat(answer.path("sentences")).isEmpty();assertThat(answer.path("citations")).hasSize(1);
+        assertThat(answer.path("kind").asString()).isEqualTo("PARTIAL");assertThat(answer.path("text").asString()).isEqualTo("확인된 조회 결과를 문장으로 정리하지 못했습니다. 필요한 항목을 구체적으로 지정해 다시 질문해 주세요.");assertThat(answer.path("sentences")).isEmpty();assertThat(answer.path("citations")).hasSize(1);
     }
     @Test void actualEnglishLiteralAndSupportingKoreanContextRemainSourceValidatedAnswer() throws Exception {
         String contextText="저장 검증 성공 안내를 확인한다.",literal="영어 출력 문구는 \"SAVED OK\"이다.";

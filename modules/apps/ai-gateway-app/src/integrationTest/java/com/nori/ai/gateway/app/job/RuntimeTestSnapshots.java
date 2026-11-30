@@ -17,6 +17,12 @@ public final class RuntimeTestSnapshots {
         else{
             gateway=new LinkedHashMap<>();gateway.put("systems",SchemaContracts.JSON.convertValue(context.getBean(GatewaySystemsProperties.class).systems(),new tools.jackson.core.type.TypeReference<Map<String,Object>>(){}));
             gateway.put("inference",Map.of("mode",context.getEnvironment().getProperty("ai.gateway.inference.mode","disabled")));
+            var documents=new LinkedHashMap<String,Object>();
+            for(String key:List.of("s3Endpoint","accessKeyFile","secretKeyFile","maxFileBytes","childMaxChars","parentMaxChars","headingMaxChars")) {
+                String value=context.getEnvironment().getProperty("ai.gateway.documents."+key);
+                if(value!=null)documents.put(key,value);
+            }
+            if(!documents.isEmpty())gateway.put("documents",documents);
             if("enabled".equals(context.getEnvironment().getProperty("ai.gateway.inference.mode"))){
                 var settings=context.getBean(com.nori.ai.gateway.integration.inference.LlmSettings.class);var llm=new LinkedHashMap<String,Object>();
                 llm.put("baseUrl",settings.baseUrl());llm.put("generationModel",settings.generationModel());llm.put("embeddingModel",settings.embeddingModel());llm.put("temperature",settings.temperature());llm.put("contextTokens",settings.contextTokens());llm.put("requestTimeout",settings.requestTimeout().toString());
@@ -24,6 +30,12 @@ public final class RuntimeTestSnapshots {
             }
         }
         gateway.put("capacity",Map.of("maxRunningJobs",n,"maxQueuedJobs",q,"queueWaitLimit",wait+"s","jobLifetimeLimit",lifetime+"s"));
+        // 기본 HTTP fixture는 v1만 제공합니다. 저장 형식의 과거 protocol2 기본값으로 추정하지 않습니다.
+        if(!gateway.containsKey("systemQuery")){
+            var outbound=new LinkedHashMap<String,Object>();
+            context.getBean(GatewaySystemsProperties.class).systems().keySet().forEach(system->outbound.put(system,Map.of("protocolVersion",1,"maxConcurrentRequestsPerInstance",8,"maxQueuedRequestsPerInstance",Math.multiplyExact(Math.addExact(n,q),12),"queueWaitLimit","PT60S")));
+            gateway.put("systemQuery",outbound);
+        }
         var limits=new HashMap<String,Long>();
         if(com.nori.ai.gateway.integration.inference.ModelProfileSettings.selected(context.getEnvironment())!=null){
             gateway.remove("llm");gateway.put("inference",com.nori.ai.gateway.integration.inference.ModelProfileSettings.inferenceIdentity(context.getEnvironment()));

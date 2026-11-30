@@ -38,6 +38,8 @@ public final class SourceAuthorizationStep {
     public SourceAuthorizationStep(SourcePermissionMap permissions,ScopedPermissionExclusion exclusion) {
         this.permissions=Objects.requireNonNull(permissions);this.exclusion=Objects.requireNonNull(exclusion);
     }
+    /** 불변 설정의 권한 표를 교체해도 등록된 현재 접근 제외 정책은 보존합니다. */
+    public SourceAuthorizationStep withPermissions(SourcePermissionMap current){return new SourceAuthorizationStep(current,exclusion);}
     public Decision authorizeBefore(String stepSource, VerifiedSystemScope scope, DelegatedCall call) {
         Objects.requireNonNull(scope); Objects.requireNonNull(call);
         if (!new OwnedReference(scope.boundSystem(), stepSource).belongsTo(scope.boundSystem()) || !scope.sub().equals(call.sub())) return new Denied();

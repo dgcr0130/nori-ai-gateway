@@ -93,7 +93,12 @@ class JobTerminalDeadlineIT extends PgIntegrationSupport {
                         .query((rs,row)->rs.getTimestamp(1).toInstant()).single()).isEqualTo(CREATED.plusSeconds(180));
                     // QueueJobRepository.start가 job.started 1행을 먼저 쓰므로 started+종결 2행입니다.
                     assertThat(jdbc.sql("SELECT count(*) FROM gw.job_event WHERE job_id=:id").param("id",id).query(Integer.class).single()).isEqualTo(2);
-                    assertThat(published).hasSize(2);
+                    assertThat(published).hasSize(3);
+                    assertThat(published.stream().filter(com.nori.ai.gateway.persistence.queue.JobEventPublisher.Published.class::isInstance)).singleElement().satisfies(event->{
+                        var value=(com.nori.ai.gateway.persistence.queue.JobEventPublisher.Published)event;assertThat(value.jobId()).isEqualTo(id);assertThat(value.type()).isEqualTo(delta==0?"job.completed":"job.failed");
+                    });
+                    assertThat(published.stream().filter(com.nori.ai.gateway.persistence.queue.RuntimeNotificationListener.Committed.class::isInstance)).containsExactly(new com.nori.ai.gateway.persistence.queue.RuntimeNotificationListener.Committed("aigw_events",id));
+                    assertThat(published.stream().filter(com.nori.ai.gateway.persistence.queue.JobEventPublisher.TerminalCommitted.class::isInstance)).containsExactly(new com.nori.ai.gateway.persistence.queue.JobEventPublisher.TerminalCommitted(id));
                 }
             }
         }

@@ -9,6 +9,7 @@ import java.util.*;
 import static org.assertj.core.api.Assertions.*;
 
 class DeploymentLineageIT extends P09QueueSupport {
+    @Override protected boolean systemClock(){return true;}
     @Override protected Class<?>[] extraSources(){return new Class<?>[]{HarnessObservationsEndpoint.class,WorkflowSourceFixture.class,WorkflowSourceFixture.GitConfiguration.class,DenialConfiguration.class};}
     @Override protected Map<String,Object> extraApplicationProperties(){var values=new HashMap<>(super.extraApplicationProperties());values.put("test.git-enabled",true);return values;}
     @org.springframework.boot.test.context.TestConfiguration(proxyBeanMethods=false) static class DenialConfiguration {
@@ -31,7 +32,8 @@ class DeploymentLineageIT extends P09QueueSupport {
     }
     @Test void unknownVersionsUseOnlyApprovedRefsAndCommit503NeverStartsFallbackCode() throws Exception {
         var server=server();server.logText="EQP-001 EQUIPMENT_ERROR";server.traceVersions=List.of("image-tag");var unknown=incident("unknown-version",Set.of());await(()->state(unknown.jobId()).equals("SUCCEEDED"));assertThat(server.pipelines).isEmpty();assertThat(server.codeRefs).containsExactly("main");assertThat(payload(unknown.jobId()).toString()).contains("CURRENT_APPROVED_REF","UNKNOWN","missingEvidence").doesNotContain("CONFIRMED");
-        server.codeRefs.clear();server.traceVersions=List.of("123");server.commitStatus=503;var unavailable=incident("unavailable-lineage",Set.of());await(()->state(unavailable.jobId()).equals("PARTIAL"));assertThat(git(unavailable.jobId()).path("status").asString()).isEqualTo("SOURCE_UNAVAILABLE");assertThat(server.commits).hasValue(2);assertThat(server.codeRefs).isEmpty();
+        assertThat(server.commits).hasValue(1);int currentRefResolutions=server.commits.get();
+        server.codeRefs.clear();server.traceVersions=List.of("123");server.commitStatus=503;var unavailable=incident("unavailable-lineage",Set.of());await(()->state(unavailable.jobId()).equals("PARTIAL"));assertThat(git(unavailable.jobId()).path("status").asString()).isEqualTo("SOURCE_UNAVAILABLE");assertThat(server.commits).hasValue(currentRefResolutions+2);assertThat(server.codeRefs).isEmpty();
     }
     @Test void cacheHitKeepsSpecTraceMetadataForLineageAndStoresOnlyMaskedFreeText() throws Exception {
         // mask-v1 전화 규칙과 겹치는 합법 hex32 traceId·hex16 spanId·numeric pipeline version입니다.
@@ -63,6 +65,10 @@ class DeploymentLineageIT extends P09QueueSupport {
     }
     @Test void scopedDenialDuringLineagePreservesDeniedAndDoesNotUseAnApprovedRefFallback() throws Exception {
         var server=server();server.logText="EQP-001 EQUIPMENT_ERROR";server.traceVersions=List.of("123");server.afterHttpStop=path->{if(path.contains("/pipelines/")){context.getBean(java.util.concurrent.atomic.AtomicBoolean.class).set(true);}};
-        var accepted=incident("denied-lineage",Set.of());await(()->state(accepted.jobId()).equals("PARTIAL"));assertThat(git(accepted.jobId()).path("status").asString()).isEqualTo("DENIED");assertThat(server.pipelines).containsExactly("123");assertThat(server.lineageTraces).hasValue(0);assertThat(server.commits).hasValue(0);assertThat(server.codeRefs).isEmpty();
+        var accepted=incident("denied-lineage",Set.of());await(()->Set.of("SUCCEEDED","PARTIAL","FAILED").contains(state(accepted.jobId())));
+        // 이 fixture는 모든 원천의 현재 접근을 철회하므로 이전 관측도 재사용하지 않습니다.
+        assertThat(state(accepted.jobId())).isEqualTo("FAILED");var result=payload(accepted.jobId());assertThat(result.path("status").asString()).isEqualTo("DENIED");
+        assertThat(git(accepted.jobId()).path("status").asString()).isEqualTo("DENIED");assertThat(result.path("toolSummary")).hasSize(4).allSatisfy(stage->{assertThat(stage.path("status").asString()).isEqualTo("DENIED");assertThat(stage.path("observed").asBoolean()).isFalse();});
+        assertThat(result.path("blocks")).isEmpty();assertThat(result.path("evidence")).isEmpty();assertThat(server.pipelines).containsExactly("123");assertThat(server.lineageTraces).hasValue(0);assertThat(server.commits).hasValue(0);assertThat(server.codeRefs).isEmpty();
     }
 }

@@ -18,7 +18,13 @@ public final class FactCheck {
     public GroundedAnswer check(String output,List<EvidenceUnit> units,List<String> businessTargets) {
         return GroundedAnswerAssembly.assemble(evaluate(output,units,businessTargets,reason->{}),units,Map.of(),Set.of());
     }
+    public GroundedAnswer check(String output,List<EvidenceUnit> units,List<String> businessTargets,com.nori.ai.gateway.core.scope.OwnerSystem expectedOwner) {
+        return GroundedAnswerAssembly.assemble(evaluate(output,units,businessTargets,reason->{},expectedOwner),units,Map.of(),Set.of());
+    }
     Checked evaluate(String output,List<EvidenceUnit> units,List<String> businessTargets,Consumer<LlmDiagnostic> diagnostic) {
+        return evaluate(output,units,businessTargets,diagnostic,null);
+    }
+    Checked evaluate(String output,List<EvidenceUnit> units,List<String> businessTargets,Consumer<LlmDiagnostic> diagnostic,com.nori.ai.gateway.core.scope.OwnerSystem expectedOwner) {
         final tools.jackson.databind.JsonNode root;
         try {root=SchemaContracts.parse(output);STRICT.readTree(output);}
         catch(RuntimeException invalid){diagnostic.accept(LlmDiagnostic.SENTENCE_JSON);return new Checked(List.of(),true);}
@@ -40,14 +46,31 @@ public final class FactCheck {
                 if(unit.values()!=null)available.addAll(FactTokens.extract(unit.values().toString(),language));
                 for(String source:codeSources(unit))available.addAll(FactTokens.extract(source,language));
             }
-            if(!available.containsAll(FactTokens.extract(text,language))){diagnostic.accept(LlmDiagnostic.SENTENCE_FACT);continue;}
-            if(numbers.stream().anyMatch(n->units.get(n-1).sourceType().equals("GIT"))&&!citedNames(numbers,units).containsAll(names(text))){diagnostic.accept(LlmDiagnostic.SENTENCE_NAME);continue;}
-            if(!businessTargets.isEmpty()&&numbers.stream().map(n->units.get(n-1)).anyMatch(unit->unit.sourceType().equals("SYSTEM")&&businessTargets.stream().noneMatch(target->SearchText.containsExact(unit.body(),target)))) {
+            String factualText=withoutObservedTimes(text,numbers,units);
+            if(!available.containsAll(FactTokens.extract(factualText,language))){diagnostic.accept(LlmDiagnostic.SENTENCE_FACT);continue;}
+            if(!VerifiedRegistrationFields.ownershipMatches(text,List.copyOf(numbers),units)){diagnostic.accept(LlmDiagnostic.SENTENCE_FACT);continue;}
+            if(numbers.stream().anyMatch(n->units.get(n-1).sourceType().equals("GIT"))&&!citedNames(numbers,units).containsAll(names(factualText))){diagnostic.accept(LlmDiagnostic.SENTENCE_NAME);continue;}
+            if(!businessTargets.isEmpty()&&numbers.stream().map(n->units.get(n-1)).anyMatch(unit->unit.sourceType().equals("SYSTEM")&&!unit.location().path("accessScope").asString().equals("AUTHENTICATED_SELF")&&businessTargets.stream().noneMatch(target->SearchText.containsExact(unit.body(),target)))) {
+                diagnostic.accept(LlmDiagnostic.COMPOSE_SELECTION);continue;
+            }
+            // 공통 숫자나 다른 대상의 문장으로 인용 대상을 바꾸지 못하게 합니다.
+            if(businessTargets.stream().filter(target->SearchText.containsExact(text,target)).anyMatch(target->numbers.stream()
+                    .map(n->units.get(n-1)).filter(unit->unit.sourceType().equals("SYSTEM"))
+                    .anyMatch(unit->!unit.location().path("ref").asString(target).equals(target)&&!VerifiedRegistrationFields.bound(unit,units,target)&&!unit.boundToBusinessTarget(target)&&!ModelQueryBinding.bound(unit,target,expectedOwner)))) {
                 diagnostic.accept(LlmDiagnostic.COMPOSE_SELECTION);continue;
             }
             kept.add(new GroundedAnswer.Sentence(text,List.copyOf(numbers)));
         }
         return new Checked(kept,kept.size()!=root.get("sentences").size());
+    }
+    /** 전송한 같은 인용의 전체 관측시각만 대조하고, 시각의 숫자는 일반 수량·식별자에 빌려주지 않습니다. */
+    private static String withoutObservedTimes(String text,Set<Integer> numbers,List<EvidenceUnit> units) {
+        String remaining=text;
+        for(int number:numbers) {
+            String timestamp=GroundedFacts.kst(units.get(number-1).observedAt());
+            if(timestamp!=null)remaining=remaining.replaceAll("(?<![a-zA-Z0-9_.+−-])"+java.util.regex.Pattern.quote(timestamp)+"(?![a-zA-Z0-9_.+−-])"," ");
+        }
+        return remaining;
     }
     /** 영문으로 시작하는 이름 토큰(클래스·메서드·패키지·파일 이름)이며 숫자·밑줄만 다른 값은 FactTokens가 따로 대조합니다. */
     private static final java.util.regex.Pattern NAME=java.util.regex.Pattern.compile("(?<![a-z0-9_.-])[a-z_][a-z0-9_]*(?:[.-][a-z0-9_]+)*");

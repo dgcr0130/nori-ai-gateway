@@ -11,6 +11,7 @@ import java.net.http.*;
 import static org.assertj.core.api.Assertions.*;
 
 class WorkflowSystemQueryIT extends P09QueueSupport {
+    @Override protected boolean systemClock(){return true;}
     @Override protected Class<?>[] extraSources(){return new Class<?>[]{HarnessObservationsEndpoint.class,WorkflowSourceFixture.class};}
     @Override protected com.nori.ai.gateway.core.scope.VerifiedSystemScope scope(String actor) {
         var original=super.scope(actor);return new com.nori.ai.gateway.core.scope.VerifiedSystemScope(original.boundSystem(),original.authenticatedServiceRef(),original.actorRef(),original.sub(),Set.of("EQP_READ","COMM_LOG_READ","MODEL_READ","DLQ_READ","AI_LOG_READ","AI_TRACE_READ","AI_CODE_READ","AI_DOC_READ"),original.pdg(),original.issuedAt(),original.expiresAt(),original.requestId());
@@ -94,7 +95,7 @@ class WorkflowSystemQueryIT extends P09QueueSupport {
     }
     @Test void precedingExactConfirmedWindowIsUsedWithoutAConversationLatestContextInput() throws Exception {
         var a=admit(TaskType.INCIDENT_ANALYSIS,"previous-a",null,fields("EQP-001","2026-11-05T22:00:00.123456789Z","2026-11-05T22:30:00.987654321Z"));await(()->state(a.jobId()).equals("SUCCEEDED"));
-        context.getBean(ConversationRepository.class).saveContext(observations().workflows.getLast().scope(),a.conversationId(),"{\"timeWindow\":{\"from\":\"1900-01-01T00:00Z\",\"to\":\"1900-01-01T01:00Z\"}}");
+        context.getBean(ConversationRepository.class).saveContext(scope("actor"),a.conversationId(),"{\"timeWindow\":{\"from\":\"1900-01-01T00:00Z\",\"to\":\"1900-01-01T01:00Z\"}}");
         var b=admit(TaskType.INCIDENT_ANALYSIS,"previous-b",a.conversationId(),Map.of("context",Map.of("timezone","UTC","referenceTime",NOW.toString()),"resourceRefs",List.of(Map.of("type","EQP","ref","EQP-001"))));await(()->state(b.jobId()).equals("SUCCEEDED"));
         String window=jdbc().sql("SELECT resolved_time_window::text FROM gw.message WHERE id=:message").param("message",b.messageId()).query(String.class).single();assertThat(window).contains("2026-11-05T22:00:00.123456789Z").doesNotContain("1900");
     }

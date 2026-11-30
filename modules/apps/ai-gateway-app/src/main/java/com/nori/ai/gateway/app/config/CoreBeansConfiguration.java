@@ -49,8 +49,12 @@ public class CoreBeansConfiguration {
     }
     @Bean @ConditionalOnProperty(name="ai.gateway.inference.mode",havingValue="enabled")
     com.nori.ai.gateway.core.workflow.WorkflowGrounding workflowGrounding(com.nori.ai.gateway.core.knowledge.DocumentSearch search,com.nori.ai.gateway.core.knowledge.SearchLanguage language,
-            com.nori.ai.gateway.core.knowledge.SearchSettings settings,com.nori.ai.gateway.core.workflow.EvidenceSelection selection,com.nori.ai.gateway.app.job.GroundingInputs inputs,Clock clock,com.nori.ai.gateway.core.expiry.ExpiryCheckpoint expiry,com.nori.ai.gateway.core.llm.ComposerService composer) {
-        return new com.nori.ai.gateway.core.workflow.WorkflowGrounding(search,language,settings,selection,inputs,clock,expiry,composer::fitsGrounded);
+            com.nori.ai.gateway.core.knowledge.SearchSettings settings,com.nori.ai.gateway.core.workflow.EvidenceSelection selection,com.nori.ai.gateway.app.job.GroundingInputs inputs,Clock clock,com.nori.ai.gateway.core.expiry.ExpiryCheckpoint expiry,com.nori.ai.gateway.core.llm.ComposerService composer,com.nori.ai.gateway.core.result.KnowledgeDocumentStateReader currentDocuments) {
+        var budget=new com.nori.ai.gateway.core.workflow.WorkflowGrounding.TransmissionBudget() {
+            public boolean fits(com.nori.ai.gateway.core.job.JobContext job,List<com.nori.ai.gateway.core.workflow.EvidenceUnit> units,Optional<com.nori.ai.gateway.core.llm.ClassificationService.HistoryPair> history){return composer.fitsGrounded(job,units,history);}
+            public boolean fits(com.nori.ai.gateway.core.job.JobContext job,List<com.nori.ai.gateway.core.workflow.EvidenceUnit> units,Optional<com.nori.ai.gateway.core.llm.ClassificationService.HistoryPair> history,List<com.nori.ai.gateway.core.llm.ComposerService.CoverageDigest> coverage){return composer.fitsGrounded(job,units,history,coverage);}
+        };
+        return new com.nori.ai.gateway.core.workflow.WorkflowGrounding(search,language,settings,selection,inputs,clock,expiry,budget,currentDocuments);
     }
     @Bean @ConditionalOnProperty(name="ai.gateway.inference.mode",havingValue="enabled")
     com.nori.ai.gateway.core.knowledge.DocumentSearch documentSearch(com.nori.ai.gateway.persistence.repository.DocumentIndexRepository store,

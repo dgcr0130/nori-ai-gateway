@@ -134,6 +134,14 @@ fun aigwInputComponents(test: Test): Map<String, Any?> {
     )
     if (test.name == "servingIntegrationTest") components["serving"] = servingInputComponents(test)
     if (test.name == "integrationTest") components["requiredListSha256"] = fileSha(rootProject.file("acceptance/required-integration-tests.txt"))
+    if (test.project.path == ":apps:ai-gateway-app" && test.name in setOf("test", "integrationTest", "currentModelWorkflowTest")) components["runtimeConfigInputs"] = mapOf(
+        "configSha256" to fileSha(rootProject.file("config/ai-gateway.yaml")),
+        "profileFiles" to rootProject.file("config/model-profiles").walkTopDown().filter { it.isFile }.map { it.relativeTo(rootProject.projectDir).invariantSeparatorsPath to fileSha(it) }.sortedBy { it.first }.toList())
+    if (test.name == "currentModelWorkflowTest") components["currentModelWorkflow"] = mapOf(
+        "configSha256" to fileSha(rootProject.file("config/ai-gateway.yaml")),
+        "profileFiles" to rootProject.file("config/model-profiles").walkTopDown().filter { it.isFile }.map { it.name to fileSha(it) }.sortedBy { it.first }.toList(),
+        "groundingFixtures" to rootProject.file("modules/apps/ai-gateway-app/src/test/resources/fixtures").walkTopDown().filter { it.isFile }.map { it.relativeTo(rootProject.projectDir).invariantSeparatorsPath to fileSha(it) }.sortedBy { it.first }.toList(),
+        "requiredListSha256" to fileSha(rootProject.file("acceptance/required-current-model-workflow-tests.txt")))
     return components
 }
 fun aigwInputFingerprint(test: Test): String = sha(json(aigwInputComponents(test)).toByteArray(Charsets.UTF_8))
@@ -175,10 +183,14 @@ subprojects {
     tasks.withType<JavaExec>().configureEach { workingDir = rootDir }
     afterEvaluate { tasks.withType<Test>().toList().forEach { configuredTest -> configuredTest.apply {
         val testTask = this
+        if (project.path == ":apps:ai-gateway-app" && name in setOf("test", "integrationTest", "currentModelWorkflowTest")) {
+            inputs.file(rootProject.file("config/ai-gateway.yaml"))
+            inputs.dir(rootProject.file("config/model-profiles"))
+        }
         useJUnitPlatform {
             val includedTags = providers.gradleProperty("includeTags").orNull
             // 실제 LLM 골든 시험은 includeTags를 지정한 별도 실행에서만 포함한다.
-            if (name == "servingIntegrationTest") includeTags("llm-golden")
+            if (name in setOf("servingIntegrationTest", "currentModelWorkflowTest")) includeTags("llm-golden")
             else if (includedTags == null) excludeTags("llm-golden")
             else includedTags.split(',').filter { it.isNotBlank() }.let { includeTags(*it.toTypedArray()) }
         }

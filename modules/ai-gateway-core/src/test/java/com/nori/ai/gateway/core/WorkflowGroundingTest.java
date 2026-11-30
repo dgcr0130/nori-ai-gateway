@@ -15,13 +15,29 @@ import static org.assertj.core.api.Assertions.*;
 class WorkflowGroundingTest {
     record Fixture(WorkflowGrounding grounding,JobContext job,WorkflowExecutionPlan plan) {}
     Fixture fixture(TaskType task,String question,DocumentSearch search,List<EvidenceUnit> units) {
+        return fixture(task,question,search,units,null);
+    }
+    Fixture fixture(TaskType task,String question,DocumentSearch search,List<EvidenceUnit> units,com.nori.ai.gateway.core.result.KnowledgeDocumentStateReader currentDocuments) {
         var scope=DomainFixtures.scope();var job=new JobContext(scope.requestId(),"conversation",scope,"d".repeat(22),new CancellationToken(),InferenceMode.ENABLED,
             Map.of("taskType",task.name(),"toolCalls",List.of(),"targets",List.of(),"searchQuery",question,"retryQuery",question+" 재검색"),new JobRequestInput("message",1,question,Map.of()));
         var definition=new WorkflowDefinition(scope.boundSystem(),task,List.of(),WorkflowDefinition.AnswerSource.TOOL_RESULTS,null);
         var plan=new WorkflowExecutionPlan(definition,new PlanEnvelope(job.jobId(),"conversation",question,List.of(),task,List.of()),List.of(),new WorkflowExecutionPlan.DocumentSearch(task!=TaskType.LIVE_QUERY,question,question+" 재검색"));
         var inputs=new WorkflowGrounding.Inputs(){public WorkflowGrounding.SourceUnits collect(JobContext ignored,WorkflowExecutionPlan executedPlan,WorkflowOutcome outcome){assertThat(executedPlan).isSameAs(plan);return new WorkflowGrounding.SourceUnits(units,Set.of());}public Map<String,String> glossary(JobContext ignored){return Map.of();}};
         SearchLanguage language=text->Arrays.stream(text.split(" ")).map(t->new SearchLanguage.Term(t,t.matches("[가-힣]+")?"NNG":"SL")).toList();
-        return new Fixture(new WorkflowGrounding(search,language,SearchSettings.defaults(),new EvidenceSelection(String::length,10000),inputs,DomainFixtures.CLOCK,new ExpiryCheckpoint()),job,plan);
+        var grounding=currentDocuments==null?new WorkflowGrounding(search,language,SearchSettings.defaults(),new EvidenceSelection(String::length,10000),inputs,DomainFixtures.CLOCK,new ExpiryCheckpoint()):new WorkflowGrounding(search,language,SearchSettings.defaults(),new EvidenceSelection(String::length,10000),inputs,DomainFixtures.CLOCK,new ExpiryCheckpoint(),(j,u,h)->true,currentDocuments);
+        return new Fixture(grounding,job,plan);
+    }
+    @Test void currentDocumentStateMustBeAvailableAndRemovedSelectionsLeaveNoOldDependency() {
+        var state=new java.util.concurrent.atomic.AtomicReference<>(com.nori.ai.gateway.core.result.KnowledgeDocumentStateReader.State.AVAILABLE);
+        var original=HybridEvidenceSelectionTest.hit(0,"설비 상태 T3");var hit=new DocumentSearch.Hit(original.parent(),original.child(),Set.of("AI_DOC_READ"));
+        com.nori.ai.gateway.core.result.KnowledgeDocumentStateReader reader=(permissions,keys)->{var values=new HashMap<com.nori.ai.gateway.core.result.ResultSourceDeps.DocKey,com.nori.ai.gateway.core.result.KnowledgeDocumentStateReader.State>();keys.forEach(key->values.put(key,state.get()));return values;};
+        var fixture=fixture(TaskType.KNOWLEDGE_QUERY,"설비 상태 T3",(s,q,t,p)->HybridEvidenceSelectionTest.round(List.of(hit),List.of(),List.of()),List.of(),reader);
+        var prepared=fixture.grounding.prepare(fixture.job,fixture.plan,empty(),new ToolCallBudget());
+        assertThat(fixture.grounding.refresh(fixture.job,prepared).selected().units()).hasSize(1);
+        for(var unavailable:List.of(com.nori.ai.gateway.core.result.KnowledgeDocumentStateReader.State.UNAVAILABLE,com.nori.ai.gateway.core.result.KnowledgeDocumentStateReader.State.UNKNOWN)) {
+            state.set(unavailable);var refreshed=fixture.grounding.refresh(fixture.job,prepared);
+            assertThat(refreshed.selected().units()).isEmpty();assertThat(refreshed.sufficient()).isFalse();assertThat(refreshed.outcome().sourceDeps().knowledgeDocuments()).isEmpty();
+        }
     }
     WorkflowOutcome empty(){return new WorkflowOutcome(List.of(),List.of(),List.of(),new com.nori.ai.gateway.core.result.ResultSourceDeps(List.of(),List.of()),List.of(),List.of(),Optional.empty());}
     @Test void twoSearchRoundsShareToolBudgetAndUnionCanSatisfyCoverageWithoutClassifyingAgain() {

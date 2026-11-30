@@ -42,3 +42,14 @@ bash ./gradlew :apps:ai-gateway-app:runtimeConfigStatus -PactivationRequestId=op
 ```
 
 새 source는 derivationContractVersion3입니다. 저장 format1/2와 기존 limit의 bytes/의미는 읽기 전용으로 유지합니다. 최초 구형 Gateway Job 전환은 기존 legacy binding/drain 절차를 따르며 deadline을 새로 시작하거나 구형식 실행을 정상 lease로 꾸미지 않습니다. TC protocol2 전환·TC 배포 ACK는 이 절차의 조건이 아닙니다.
+
+
+## 제품 회귀와 실제 환경 수용
+
+기본 integrationTest는 로컬 고정 PostgreSQL과 제어 HTTP에서 두 Gateway의 N5/10/100 및 독립 C1/C=N, 작업별 결과·취소/종결·자원 수명을 확인합니다. 기본 필수 목록은 acceptance/required-integration-tests.txt의 모듈별 고유 클래스 합집합입니다. 선택한 --tasks 성공은 전체 필수 목록 검증과 구별합니다.
+
+현재 정본 모델은 servingIntegrationTest의 MODEL_CONTRACT(생성·임베딩/모델·계수·응답)와 currentModelWorkflowTest의 실제 Gateway 5 Workflow를 별도 실행합니다. 후자는 명시 aigw.workflowMeasurementId와 acceptance/required-current-model-workflow-tests.txt를 사용하고 로컬 업무 HTTP를 현재 모델과 연결합니다. 기본 build/check/integrationTest는 원격 모델을 자동 호출하지 않습니다. 새 실측 ID·입력 지문·OTR/leaf/XML·원문을 다음 동일 task 호출 전에 고유 build 보존 경로로 남기고 각 selector+required 및 skip0을 대조합니다.
+
+실제 TC 브라우저 시험은 I/front의 parallel-end-to-end.spec.ts가 AI_E2E_TC_ORIGIN과 AI_E2E_AUTH_STATES_FILE을 명시 입력으로 사용합니다. manifest의 users는 다섯 storageState 파일 경로·question·expectedAnswer·review 역할이며 실제 session.subject의 distinct·canReview·integrationVersion과 widgetSha256을 비교합니다. 현재 시험만으로 Gateway/config/모델/TC jar revision·서로 다른 replica·검토 A→분류 B는 관측하지 못하므로 별도 실제 수용 근거가 필요합니다. 입력이 없으면 기본 대역 브라우저 회귀에서 제외하며 실제 종단 성공으로 보고하지 않습니다. 토큰·cookie·storageState 본문은 결과나 로그에 출력하지 않습니다. 로컬 fixture100, 현재 C1의 정상 결과, 지원 환경의 실제 GPU 병렬 용량과 운영100명 성능은 서로 다른 근거입니다.
+
+최초 준비가 실패하면 결과·취소·SSE API는 유지하고 신규 접수는 차단합니다. 이후 명시 설정 준비가 성공하면 완료한 DB 복구를 반복하지 않고 남은 초기화부터 재개합니다. 종료 이벤트는 재개보다 먼저 접수를 닫으며 종료 뒤 준비 완료가 worker를 다시 시작하지 않습니다. 테스트 Boot는 상속 DEBUG 환경값에 의한 SQL DEBUG를 차단하고, 통제 병렬 비교는 실제 WARN 수준을 검사합니다. 단회 다섯 표본의 p50/p95·JVM heap delta·샘플 DB 최대값은 모집단 지연이나 운영 자원 비용의 추정값이 아닙니다.

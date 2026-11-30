@@ -74,8 +74,11 @@ class WorkerRestartEpochIT extends P09QueueSupport {
         }
     }
     private void clearFixture(JdbcClient parent){
-        parent.sql("TRUNCATE gw.conversation,gw.audit_event,gw.instance_epoch,gw.runtime_active,gw.runtime_operation,gw.tc_deployment_guard,gw.config_revision,gw.capacity_pool CASCADE").update();
+        var tables=parent.sql("SELECT table_schema,table_name FROM information_schema.tables WHERE table_schema IN ('gw','kn') AND table_type='BASE TABLE' AND NOT(table_schema='gw' AND table_name='queue_control') ORDER BY table_schema,table_name").query((rs,n)->rs.getString(1)+"."+rs.getString(2)).list();
+        assertThat(tables).allSatisfy(table->assertThat(table).matches("[a-z_]+\\.[a-z_]+"));
+        parent.sql("TRUNCATE "+String.join(",",tables)+" CASCADE").update();
         parent.sql("INSERT INTO gw.runtime_active(id) VALUES(1)").update();parent.sql("INSERT INTO gw.capacity_pool(pool_key,desired) VALUES('ADMISSION',0),('JOB',0)").update();
+        parent.sql("INSERT INTO gw.inference_scheduler(id) VALUES(1)").update();
     }
     private String databaseHash(JdbcClient jdbc)throws Exception{
         var tables=jdbc.sql("SELECT table_schema,table_name FROM information_schema.tables WHERE table_schema IN ('gw','kn') AND table_type='BASE TABLE' ORDER BY table_schema,table_name").query((rs,n)->rs.getString(1)+"."+rs.getString(2)).list();

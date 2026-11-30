@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.*;
 
 class RevisionBindingIT extends LlmStubSupport {
+    @Override protected boolean frozenClock(){return true;}
     @Override protected long runtimeJobs(){return 5;}
     @Override protected long runtimeQueued(){return 20;}
     private void activate(String revision,String marker,long wait,long lifetime){

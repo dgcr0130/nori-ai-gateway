@@ -6,11 +6,13 @@ import com.nori.ai.gateway.persistence.queue.RuntimeNotificationListener;
 /** 영속 desired만 소비합니다. replica의 오래된 로컬 파일은 새 의도를 만들 수 없습니다. */
 public final class RuntimeConfigReloadService implements org.springframework.context.SmartLifecycle {
     private final RuntimeConfigCoordinator coordinator;private final Runnable normalize;
+    private final Runnable resumeStartup;
     private volatile ScheduledExecutorService executor;private volatile String failure;
     private final java.util.concurrent.atomic.AtomicBoolean queued=new java.util.concurrent.atomic.AtomicBoolean();
     private long retryAt;private long backoff=1;
-    public RuntimeConfigReloadService(RuntimeConfigCoordinator coordinator,Runnable normalize){this.coordinator=coordinator;this.normalize=normalize;}
-    public void reloadNow(){coordinator.reconcile();normalize.run();coordinator.refreshCurrent();}
+    public RuntimeConfigReloadService(RuntimeConfigCoordinator coordinator,Runnable normalize){this(coordinator,normalize,()->{});}
+    public RuntimeConfigReloadService(RuntimeConfigCoordinator coordinator,Runnable normalize,Runnable resumeStartup){this.coordinator=coordinator;this.normalize=normalize;this.resumeStartup=resumeStartup;}
+    public void reloadNow(){coordinator.reconcile();normalize.run();coordinator.refreshCurrent();resumeStartup.run();}
     public String failure(){return failure;}
     @org.springframework.context.event.EventListener public void hint(RuntimeNotificationListener.Hint hint){if(hint.channel().equals("aigw_runtime")||hint.channel().equals("*")){var current=executor;if(current!=null&&queued.compareAndSet(false,true))try{current.execute(()->{try{safeRefresh();}finally{queued.set(false);}});}catch(RejectedExecutionException stopped){queued.set(false);if(isRunning())throw stopped;}}}
     private void safeRefresh(){if(System.nanoTime()<retryAt)return;try{reloadNow();failure=null;retryAt=0;backoff=1;}catch(RuntimeException unavailable){failure="CONFIG_PREPARATION_FAILED";retryAt=System.nanoTime()+TimeUnit.SECONDS.toNanos(backoff);backoff=Math.min(30,backoff*2);com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(getClass().getName()),"RUNTIME_CONFIG_REFRESH_FAILED",unavailable);}}

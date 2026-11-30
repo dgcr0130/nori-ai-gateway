@@ -66,16 +66,31 @@ class ArchitectureRulesTest {
         rules.put("queue.RuntimeNotificationListener.committed(com.nori.ai.gateway.persistence.queue.RuntimeNotificationListener$Committed)",Set.of());
         rules.put("queue.RuntimeNotificationListener.close()",Set.of("app.job.JobDispatcher"));
         rules.put("queue.RuntimeReservationRepository.reserve(com.nori.ai.gateway.core.scope.VerifiedSystemScope,java.lang.String)",Set.of("app.job.JobAdmissionService"));
-        rules.put("queue.RuntimeReservationRepository.normalizeUnused(int)",Set.of("persistence.queue.QueueJobRepository"));
+        rules.put("queue.RuntimeReservationRepository.normalizeUnused(int)",Set.of("persistence.queue.QueueJobRepository","app.config.RuntimeConfigConfiguration"));
         rules.put("queue.RuntimeReservationRepository.claim(java.lang.String,java.time.Instant)",Set.of("persistence.queue.QueueJobRepository"));
         rules.put("queue.RuntimeReservationRepository.claim(java.lang.String,java.time.Instant,java.util.List)",Set.of("persistence.queue.QueueJobRepository"));
         rules.put("queue.RuntimeReservationRepository.release(java.lang.String)",Set.of("persistence.queue.JobTerminalCommitter"));
         // P02가 공급한 전환 저장 API는 P08 coordinator/최초 전환의 소유입니다. 현재 생산 호출자는 없어야 합니다.
         rules.put("queue.RuntimeReservationRepository.bindLegacyWaiting(java.lang.String,com.nori.ai.gateway.persistence.queue.RuntimeReservationRepository$LegacyPolicy,int)",Set.of());
-        rules.put("queue.RuntimeConfigRepository.prepare(com.nori.ai.gateway.persistence.queue.RuntimeConfigRepository$Revision)",Set.of());
-        rules.put("queue.RuntimeConfigRepository.snapshot()",Set.of("app.config.CoreBeansConfiguration","app.knowledge.DocumentStartupRunner","app.web.WebConfiguration"));
+        rules.put("queue.RuntimeConfigRepository.prepare(com.nori.ai.gateway.persistence.queue.RuntimeConfigRepository$Revision)",Set.of("app.config.RuntimeConfigCoordinator"));
+        rules.put("queue.RuntimeConfigRepository.snapshot()",Set.of("app.config.CoreBeansConfiguration","app.knowledge.DocumentStartupRunner","app.web.WebConfiguration","app.config.RuntimeConfigApplyCommand","app.config.RuntimeConfigCoordinator","app.config.RuntimeConfigStatusCommand"));
         rules.put("queue.RuntimeConfigRepository.executionRevision(java.lang.String)",Set.of("app.config.RuntimeConfigRegistry"));
-        rules.put("queue.RuntimeConfigRepository.revisionDocument(java.lang.String)",Set.of("app.config.RuntimeConfigRegistry","app.knowledge.DocumentStartupRunner","app.web.WebConfiguration"));
+        rules.put("queue.RuntimeConfigRepository.revisionDocument(java.lang.String)",Set.of("app.config.RuntimeConfigRegistry","app.knowledge.DocumentStartupRunner","app.web.WebConfiguration","app.config.RuntimeConfigCoordinator"));
+        rules.put("queue.RuntimeConfigRepository.containsRevision(java.lang.String)",Set.of());
+        rules.put("queue.RuntimeConfigRepository.outboundSettings(java.lang.String)",Set.of("app.config.SystemQueryConfiguration"));
+        rules.put("queue.RuntimeConfigRepository.preparationFailed(java.lang.String)",Set.of("app.config.RuntimeConfigCoordinator"));
+        rules.put("queue.RuntimeConfigRepository.requestGateway(java.lang.String,long,java.lang.String)",Set.of("app.config.RuntimeConfigCoordinator"));
+        rules.put("queue.RuntimeConfigRepository.activateGateway(java.lang.String,long,java.lang.String,java.lang.Runnable)",Set.of("app.config.RuntimeConfigCoordinator"));
+        rules.put("queue.RuntimeConfigRepository.operationDetails(java.lang.String)",Set.of("app.config.RuntimeConfigCoordinator","app.config.RuntimeConfigStatusCommand"));
+        rules.put("queue.RuntimeConfigRepository.artifactDetails(java.lang.String)",Set.of("app.config.RuntimeConfigStatusCommand"));
+        rules.put("queue.RuntimeConfigRepository.referencedSystemBackends()",Set.of("app.config.RuntimeConfigStatusCommand"));
+        rules.put("queue.RuntimeConfigRepository.referencedRuntimeUrls()",Set.of("app.config.RuntimeConfigStatusCommand"));
+        rules.put("queue.RuntimeConfigRepository.guardDetails(java.lang.String)",Set.of("app.config.RuntimeConfigStatusCommand"));
+        rules.put("queue.RuntimeConfigRepository.drainSnapshot()",Set.of("app.config.RuntimeConfigStatusCommand"));
+        rules.put("queue.ToolCallGateRepository.hash(java.lang.String)",Set.of());
+        rules.put("queue.ToolCallGateRepository.register(com.nori.ai.gateway.core.scope.VerifiedSystemScope,java.time.Instant,java.lang.String,java.lang.String,java.lang.String,java.util.function.BooleanSupplier)",Set.of("integration.system.HttpSystemQueryAdapter"));
+        rules.put("queue.ToolCallGateRepository.close(com.nori.ai.gateway.core.port.ToolCallGate$Ticket)",Set.of("integration.system.HttpSystemQueryAdapter"));
+        rules.put("queue.ToolCallGateRepository.control(java.lang.String,java.lang.String,java.util.List)",Set.of("integration.system.HttpSystemQueryAdapter","app.web.ToolCallControlController"));
         rules.put("queue.RuntimeConfigRepository.executionReferenced(java.lang.String)",Set.of());
         rules.put("queue.RuntimeConfigRepository.executionObjectsReferenced(java.lang.String)",Set.of("app.config.RuntimeConfigRegistry"));
         rules.put("queue.RuntimeConfigRepository.prepareExecutionBundle(java.lang.String,java.lang.String,java.lang.String)",Set.of("app.config.RuntimeConfigRegistry"));
@@ -114,6 +129,7 @@ class ArchitectureRulesTest {
     }
     @Test void everyQueueSqlMethodHasClosedSignatureAndActualProductionCaller()throws Exception{
         var rules=queueBoundaries();var observed=new HashMap<String,Set<String>>();var declared=new HashSet<String>();
+        var assertions=new org.assertj.core.api.SoftAssertions();
         for(var type:mainClasses()){
             if(type.getPackageName().startsWith(PREFIX+"persistence.queue")&&!type.reflect().isRecord()&&!type.getName().contains("$")){
                 for(var method:type.getMethods())if(method.getOwner().equals(type)&&method.getModifiers().contains(com.tngtech.archunit.core.domain.JavaModifier.PUBLIC))declared.add(method.getFullName().substring((PREFIX+"persistence.").length()).replace(", ",","));
@@ -122,21 +138,23 @@ class ArchitectureRulesTest {
                 String owner=call.getTargetOwner().getName();
                 if(owner.equals(PREFIX+"core.port.RuntimeReservationPort")&&call.getName().equals("reserve"))owner=PREFIX+"persistence.queue.RuntimeReservationRepository";
                 if(owner.equals(PREFIX+"core.port.InferencePermitPort"))owner=PREFIX+"persistence.queue.InferencePermitRepository";
+                if(owner.equals(PREFIX+"core.port.ToolCallGate"))owner=PREFIX+"persistence.queue.ToolCallGateRepository";
                 if(type.getName().startsWith(owner+"$")&&call.getTarget().resolveMember().map(m->m.getModifiers().contains(com.tngtech.archunit.core.domain.JavaModifier.PRIVATE)).orElse(false))continue;
                 if(!owner.startsWith(PREFIX+"persistence.queue.")||owner.equals(type.getName())||call.getTargetOwner().reflect().isRecord())continue;
                 String signature=owner.substring((PREFIX+"persistence.").length())+"."+call.getName()+"("+String.join(",",call.getTarget().getRawParameterTypes().stream().map(c->c.getName()).toList())+")";
-                assertThat(rules).as(signature).containsKey(signature);String caller=type.getName().substring(PREFIX.length());
-                assertThat(rules.get(signature)).as("저장 경계 %s -> %s",caller,signature).contains(caller);observed.computeIfAbsent(signature,k->new HashSet<>()).add(caller);
+                assertions.assertThat(rules.containsKey(signature)).as("미등록 SQL %s",signature).isTrue();String caller=type.getName().substring(PREFIX.length());
+                assertions.assertThat(rules.getOrDefault(signature,Set.of())).as("저장 경계 %s -> %s",caller,signature).contains(caller);observed.computeIfAbsent(signature,k->new HashSet<>()).add(caller);
             }
         }
-        assertThat(declared).containsExactlyInAnyOrderElementsOf(rules.keySet());
-        for(var rule:rules.entrySet())assertThat(observed.getOrDefault(rule.getKey(),Set.of())).as(rule.getKey()).containsExactlyInAnyOrderElementsOf(rule.getValue());
+        assertions.assertThat(declared).containsExactlyInAnyOrderElementsOf(rules.keySet());
+        for(var rule:rules.entrySet())assertions.assertThat(observed.getOrDefault(rule.getKey(),Set.of())).as(rule.getKey()).containsExactlyInAnyOrderElementsOf(rule.getValue());
         // 동명 타입·알려지지 않은 메서드·목록 밖 호출자를 허용하는 포괄 예외가 없습니다.
         assertThat(rules).doesNotContainKey("queue.UnrelatedReader.forWorker(java.lang.String)");
         assertThat(rules.get("queue.JobDelegationReader.forWorker(java.lang.String)")).doesNotContain("app.job.JobAdmissionService");
         Path sources=Path.of(System.getProperty("aigw.rootDir"),"modules/adapter/ai-gateway-db-adapter/src/main/java/com/nori/ai/gateway/persistence");
-        var permitted=Set.of("repository/JobRepository.java","queue/JobDelegationReader.java","queue/JobTerminalCommitter.java");
+        var permitted=Set.of("repository/JobRepository.java","queue/JobDelegationReader.java","queue/JobTerminalCommitter.java","queue/ToolCallGateRepository.java");
         try(var paths=Files.walk(sources)){for(var file:paths.filter(p->p.toString().endsWith(".java")).toList())if(Files.readString(file).contains("delegation_id"))assertThat(permitted).contains(sources.relativize(file).toString().replace('\\','/'));}
+        assertions.assertAll();
     }
     @Test void generalAuditWritesHaveExactlyThePlannedProductionCallers()throws Exception{
         var rules=new LinkedHashMap<String,Set<String>>();

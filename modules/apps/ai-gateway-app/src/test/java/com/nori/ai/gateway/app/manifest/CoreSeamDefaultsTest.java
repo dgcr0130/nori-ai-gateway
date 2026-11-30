@@ -10,6 +10,8 @@ class CoreSeamDefaultsTest {
     private ApplicationContextRunner runner(java.time.Clock clock) {return new ApplicationContextRunner().withInitializer(context -> context.getEnvironment().getPropertySources().addFirst(new org.springframework.core.env.MapPropertySource("llm-fixture", com.nori.ai.gateway.integration.testing.InferenceFixtures.properties()))).withUserConfiguration(CoreBeansConfiguration.class)
         .withBean(com.nori.ai.gateway.app.config.GatewaySystemsProperties.class,()->com.nori.ai.gateway.app.SystemConfigFixtures.systems())
         .withBean(java.time.Clock.class,()->clock)
+        .withBean(org.springframework.jdbc.core.simple.JdbcClient.class,()->org.mockito.Mockito.mock(org.springframework.jdbc.core.simple.JdbcClient.class))
+        .withBean(com.nori.ai.gateway.integration.inference.LlmSettings.class,()->com.nori.ai.gateway.integration.testing.InferenceFixtures.settings("http://127.0.0.1:1/v1"))
         .withBean(com.nori.ai.gateway.core.budget.PromptTokenCounting.class,()->messages->{throw new AssertionError("빈 등록 시험에서 실제 계수가 발생했습니다");})
         .withBean(com.nori.ai.gateway.core.cache.ToolResultCache.Store.class,()->org.mockito.Mockito.mock(com.nori.ai.gateway.core.cache.ToolResultCache.Store.class))
         .withBean(com.nori.ai.gateway.core.workflow.WorkflowExecutor.ExecutionRecorder.class,()->new com.nori.ai.gateway.core.workflow.WorkflowExecutor.ExecutionRecorder(){

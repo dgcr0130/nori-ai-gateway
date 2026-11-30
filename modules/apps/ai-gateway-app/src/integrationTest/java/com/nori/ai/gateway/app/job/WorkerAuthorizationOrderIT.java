@@ -14,6 +14,7 @@ import java.util.*;
 import static org.assertj.core.api.Assertions.*;
 
 class WorkerAuthorizationOrderIT extends P09QueueSupport {
+    @Override protected boolean systemClock(){return true;}
     @TestConfiguration(proxyBeanMethods=false) static class StageConfiguration {
         @Bean static org.springframework.beans.factory.config.BeanPostProcessor observeActualSnapshot(org.springframework.beans.factory.ObjectProvider<PausePointRegistry> pauses,org.springframework.beans.factory.ObjectProvider<P09TestPorts.Observations> observations) {
             return new org.springframework.beans.factory.config.BeanPostProcessor(){

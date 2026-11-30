@@ -88,7 +88,28 @@ tasks.named<ProcessResources>("processResources") {
     from(rootProject.file("flyway/sql")) { into("db/migration/gateway") }
 }
 
-tasks.named<Test>("integrationTest") {
+tasks.register<Test>("currentModelWorkflowTest") {
+    description = "현재 정본 모델과 실제 PG/worker/업무 HTTP의 다섯 Workflow를 확인합니다."
+    group = "verification"
+    dependsOn("integrationTestClasses")
+    testClassesDirs = sourceSets["integrationTest"].output.classesDirs
+    classpath = sourceSets["integrationTest"].runtimeClasspath
+    filter.includeTestsMatching("com.nori.ai.gateway.app.job.CurrentModelWorkflowIT")
+    filter.includeTestsMatching("com.nori.ai.gateway.app.golden.LlmGoldenClassificationTest")
+    filter.includeTestsMatching("com.nori.ai.gateway.app.golden.LlmGoldenCompositionTest")
+    val measurement = providers.gradleProperty("aigw.workflowMeasurementId").orElse("")
+    inputs.file(rootProject.file("config/ai-gateway.yaml"))
+    inputs.dir(rootProject.file("config/model-profiles"))
+    inputs.dir(rootProject.file("modules/apps/ai-gateway-app/src/test/resources/fixtures"))
+    inputs.property("measurementId", measurement)
+    systemProperty("aigw.workflowMeasurementId", measurement.get())
+    systemProperty("aigw.requireDocker", providers.gradleProperty("aigw.requireDocker").orElse("false").get())
+    outputs.upToDateWhen { false }
+    outputs.cacheIf { false }
+    doFirst { if (!measurement.get().matches(Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,127}"))) throw GradleException("WORKFLOW_MEASUREMENT_ID_REQUIRED") }
+}
+
+tasks.withType<Test>().matching { it.name in setOf("integrationTest", "currentModelWorkflowTest") }.configureEach {
     val harnessArguments = objects.newInstance<HarnessJvmArguments>()
     harnessArguments.runtimeClasspath.from(sourceSets["integrationTest"].runtimeClasspath)
     harnessArguments.javaExecutable.set(javaLauncher.map { it.executablePath })

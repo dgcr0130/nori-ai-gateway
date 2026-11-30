@@ -34,4 +34,15 @@ class SourceAuthorizationStepTest {
         var current=withPermissions(Set.of("A","B"));var step=new SourceAuthorizationStep(permissions,(source,actual)->actual.requestId().equals("req"));assertThat(step.authorizeBefore("sources://TC/test",current,call)).isInstanceOf(SourceAuthorizationStep.Denied.class);
         var next=new VerifiedSystemScope(current.boundSystem(),current.authenticatedServiceRef(),current.actorRef(),current.sub(),current.perm(),current.pdg(),current.issuedAt(),current.expiresAt(),"next");assertThat(step.authorizeBefore("sources://TC/test",next,call)).isInstanceOf(SourceAuthorizationStep.Granted.class);assertThat(permissions.find("sources://TC/test")).isPresent();
     }
+    @Test void revisionPermissionReplacementPreservesTheRegisteredScopedExclusion() {
+        var current=withPermissions(Set.of("A","B"));
+        var replacement=new SourcePermissionMap(Map.of("sources://TC/current",new SourcePermissionMap.Entry(Set.of("A"),true)));
+        var original=new SourceAuthorizationStep(permissions,(source,actual)->actual.requestId().equals("req"));
+        var rebound=original.withPermissions(replacement);
+        assertThat(rebound.authorizeBefore("sources://TC/current",current,call)).isInstanceOf(SourceAuthorizationStep.Denied.class);
+        var next=new VerifiedSystemScope(current.boundSystem(),current.authenticatedServiceRef(),current.actorRef(),current.sub(),current.perm(),current.pdg(),current.issuedAt(),current.expiresAt(),"next");
+        assertThat(rebound.authorizeBefore("sources://TC/current",next,call)).isEqualTo(new SourceAuthorizationStep.Granted(Set.of("A"),current.pdg()));
+        assertThat(rebound.authorizeBefore("sources://TC/test",next,call)).isInstanceOf(SourceAuthorizationStep.Denied.class);
+        assertThat(original.authorizeBefore("sources://TC/test",next,call)).isInstanceOf(SourceAuthorizationStep.Granted.class);
+    }
 }
