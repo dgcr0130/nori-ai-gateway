@@ -66,4 +66,32 @@ class StructuredOutputWireTest {
         assertThatThrownBy(()->old.send(CallType.COMPOSER,messages,3072,java.time.Duration.ofSeconds(3),schema)).isInstanceOf(UnsupportedOperationException.class);
         assertThat(count).hasValue(0);
     }
+
+    /** 구조화 출력 문법은 properties 순서로 생성하므로 순서를 정한 제약은 그 순서 그대로 전송되고, 일반 제약은 정규형으로 전송됩니다. */
+    @Test void orderedConstraintKeepsAuthoredPropertyOrderOnTheWire() throws Exception {
+        var bodies=new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+        server.createContext("/v1/chat/completions",exchange->{try(exchange){
+            bodies.add(new String(exchange.getRequestBody().readAllBytes(),StandardCharsets.UTF_8));
+            byte[] response="{\"id\":\"test\",\"object\":\"chat.completion\",\"created\":1,\"model\":\"test\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"{}\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":2,\"total_tokens\":102}}".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type","application/json");exchange.sendResponseHeaders(200,response.length);exchange.getResponseBody().write(response);
+        }});
+        server.start();
+        try {
+            var config=new InferenceModelConfiguration();var endpoint=new InferenceEndpointConfig(InferenceFixtures.settings("http://127.0.0.1:"+server.getAddress().getPort()+"/v1"));
+            var sdk=config.inferenceOpenAiClient(endpoint);
+            try {
+                var transport=new SpringAiChatTransport(config.openAiChatModel(sdk,endpoint,TokenBudgetPolicy.current()),InferenceFixtures.renderer());
+                var messages=List.of(new ChatMessage(ChatMessage.Role.USER,"질문"));
+                String authored="{\"type\":\"object\",\"properties\":{\"request\":{\"type\":\"string\"},\"act\":{\"type\":\"string\"},\"intent\":{\"type\":\"string\"}},\"required\":[\"act\",\"intent\",\"request\"],\"additionalProperties\":false}";
+                transport.send(CallType.CLASSIFY,messages,2048,java.time.Duration.ofSeconds(3),StructuredOutput.ordered(authored));
+                transport.send(CallType.CLASSIFY,messages,2048,java.time.Duration.ofSeconds(3),new StructuredOutput(authored));
+                assertThat(bodies).hasSize(2);
+                assertThat(SchemaContracts.parse(bodies.getFirst()).path("response_format").path("json_schema").path("schema").path("properties").propertyNames())
+                    .containsExactly("request","act","intent");
+                assertThat(SchemaContracts.parse(bodies.getLast()).path("response_format").path("json_schema").path("schema").path("properties").propertyNames())
+                    .containsExactly("act","intent","request");
+            } finally {sdk.close();}
+        } finally {server.stop(0);}
+    }
 }

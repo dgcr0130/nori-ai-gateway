@@ -95,7 +95,13 @@ final class GoldenClassificationAdapter implements AutoCloseable {
         }
     }
 
-    JsonNode classify(LlmGoldenClassificationTest.GoldenCase value) {
+    JsonNode classify(LlmGoldenClassificationTest.GoldenCase value) { return classify(value, Set.of()); }
+
+    /**
+     * @param excludedExamples 선례에서 뺄 질문. 평가 질문과 같은 뜻 묶음이 선례에 있으면 답을 미리 보는 셈이므로 평가 세트가 지정합니다.
+     */
+    JsonNode classify(LlmGoldenClassificationTest.GoldenCase value, Set<String> excludedExamples) {
+        var systems = excludedExamples.isEmpty() ? this.systems : withoutExamples(excludedExamples);
         transport.responses.clear();
         transport.calls = 0;
         clarificationReason = null;
@@ -108,8 +114,11 @@ final class GoldenClassificationAdapter implements AutoCloseable {
         var queued = new JobScopeRecord(OwnerSystem.TC, "golden-user", permissions, "0".repeat(64), jobId, now, conversation, "RUNNING");
         var scopes = new ScopeAssembler();
         var scope = scopes.forWorker(queued);
+        var requestContext = new LinkedHashMap<String,Object>(Map.of("timezone", value.timezone(), "referenceTime", value.referenceTime()));
+        // 화면에서 선택한 설비는 운영 요청과 같은 context.resourceRefs 로 전달합니다.
+        if (!value.selectedResourceRefs().isEmpty()) requestContext.put("resourceRefs", value.selectedResourceRefs());
         var input = new JobRequestInput("message-" + value.id(), value.historyPairs().size() + 1L, value.question(),
-            Map.of("context", Map.of("timezone", value.timezone(), "referenceTime", value.referenceTime())));
+            Map.of("context", requestContext));
         var jobs = mock(JobRepository.class);
         when(jobs.find(any(), eq(jobId))).thenReturn(Optional.of(job(jobId, input.jobSeq(), conversation, now, null)));
         when(jobs.findRequestInput(any(), eq(jobId))).thenReturn(Optional.of(input));
@@ -186,6 +195,16 @@ final class GoldenClassificationAdapter implements AutoCloseable {
         } finally {
             slots.release(jobId);
         }
+    }
+
+    /** 운영 설정에서 TC 분류 선례만 일부 뺀 사본입니다. 의도·도구 등 나머지 선언은 그대로입니다. */
+    private GatewaySystemsProperties withoutExamples(Set<String> questions) {
+        var copy = new LinkedHashMap<>(systems.systems());
+        var tc = copy.get("TC");
+        copy.put("TC", new GatewaySystemsProperties.SystemConfig(tc.issuer(), tc.serviceTokenSha256File(), tc.actorJwksFile(), tc.backendUrl(),
+            tc.gatewayTokenFile(), tc.tools(), tc.documents(), tc.apps(), tc.repositories(), tc.traces(), tc.reviewPermission(), tc.glossary(), tc.intents(),
+            tc.classificationExamples().stream().filter(example -> !questions.contains(example.question())).toList()));
+        return new GatewaySystemsProperties(copy);
     }
 
     /** 분류 골든과 같은 실제 client·tokenizer·설정으로 작성 경로를 실행합니다. */
@@ -293,6 +312,10 @@ final class GoldenClassificationAdapter implements AutoCloseable {
         var clarification = SchemaContracts.JSON.valueToTree(terminal.resultPayload()).path("clarification");
         if (clarification.isObject()) {
             clarificationReason = clarification.get("reason");
+            // 운영 JobWorker는 분류 계약 위반도 같은 clarification 모양의 실패로 끝내므로 사용자에게 묻는 사유
+            // (대상·옵션 누락 PLAN_INVALID, 기간 계산 단계의 TIME_WINDOW_REQUIRED)만 되묻기로 기록합니다.
+            if (!Set.of(ErrorCode.PLAN_INVALID.name(), ErrorCode.TIME_WINDOW_REQUIRED.name()).contains(clarification.path("reason").asString()))
+                return rejected("CLASSIFY: " + clarification.path("reason").asString());
             var summary = summary("CLARIFICATION");
             summary.set("clarificationFields", clarification.path("fields").deepCopy());
             return summary;
@@ -344,6 +367,9 @@ final class GoldenClassificationAdapter implements AutoCloseable {
             var record = new LinkedHashMap<String,Object>();
             record.put("call", calls);
             record.put("timeoutMillis", timeout.toMillis());
+            // 실패 분석과 같은 입력의 직접 재현을 위해 실제 전송 메시지와 출력 스키마를 함께 남깁니다.
+            record.put("messages", messages.stream().map(message -> Map.of("role", message.role().name(), "content", message.content())).toList());
+            record.put("schema", output == null ? null : output.schema());
             record.put("rawResponse", null);
             try {
                 var response = delegate.send(type, messages, maxTokens, timeout, output);

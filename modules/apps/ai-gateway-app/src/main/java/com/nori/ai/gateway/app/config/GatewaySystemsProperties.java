@@ -65,9 +65,13 @@ public record GatewaySystemsProperties(Map<String, SystemConfig> systems) {
     public record SystemConfig(String issuer, String serviceTokenSha256File, String actorJwksFile,
             String backendUrl, String gatewayTokenFile, List<Tool> tools, List<Document> documents,
             List<App> apps, List<Repository> repositories, List<Trace> traces,
-            String reviewPermission, Map<String,String> glossary, List<ClassificationIntent> intents) {
+            String reviewPermission, Map<String,String> glossary, List<ClassificationIntent> intents,
+            List<com.nori.ai.gateway.core.llm.ClassificationExamples.Example> classificationExamples) {
         public SystemConfig(String issuer,String serviceTokenSha256File,String actorJwksFile,String backendUrl,String gatewayTokenFile,List<Tool> tools,List<Document> documents,List<App> apps,List<Repository> repositories,List<Trace> traces,String reviewPermission,Map<String,String> glossary){
             this(issuer,serviceTokenSha256File,actorJwksFile,backendUrl,gatewayTokenFile,tools,documents,apps,repositories,traces,reviewPermission,glossary,List.of());
+        }
+        public SystemConfig(String issuer,String serviceTokenSha256File,String actorJwksFile,String backendUrl,String gatewayTokenFile,List<Tool> tools,List<Document> documents,List<App> apps,List<Repository> repositories,List<Trace> traces,String reviewPermission,Map<String,String> glossary,List<ClassificationIntent> intents){
+            this(issuer,serviceTokenSha256File,actorJwksFile,backendUrl,gatewayTokenFile,tools,documents,apps,repositories,traces,reviewPermission,glossary,intents,List.of());
         }
         @org.springframework.boot.context.properties.bind.ConstructorBinding
         public SystemConfig {
@@ -82,6 +86,11 @@ public record GatewaySystemsProperties(Map<String, SystemConfig> systems) {
             }
             if (tools.stream().map(Tool::id).distinct().count() != tools.size()) throw invalid();
             intents=ClassificationIntent.checked(intents);
+            // 분류 선례는 이 시스템이 선언한 의도만 정답으로 가질 수 있고, 동작은 그 의도의 동작이어야 합니다(동작이 여럿인 의도는 동작 필수).
+            classificationExamples=list(classificationExamples);
+            var acts=intents.stream().collect(java.util.stream.Collectors.toMap(ClassificationIntent::id,ClassificationIntent::acts));
+            if(classificationExamples.size()>2000||classificationExamples.stream().flatMap(example->example.needs().stream()).anyMatch(need->!acts.containsKey(need.intent())
+                    ||(need.act()==null?acts.get(need.intent()).size()!=1:!acts.get(need.intent()).contains(need.act()))))throw invalid();
             var inputs=SystemTools.inputSchemas(tools,apps,repositories,traces);
             for(var intent:intents) {
                 if(!inputs.keySet().containsAll(intent.toolIds()))throw invalid();

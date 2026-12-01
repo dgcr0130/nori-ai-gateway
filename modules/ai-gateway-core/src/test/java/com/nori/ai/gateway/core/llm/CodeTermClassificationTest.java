@@ -50,8 +50,16 @@ class CodeTermClassificationTest {
         var expected=List.of("PHOTO_001","A_1","OLD_001","EquipmentContextRegistry","EQP_PORT_STATUS_CHG","nori.ai.integration.enabled","readRegistration");
         assertThat(SchemaContracts.parse(client.messages.getLast().content()).path("subjectCandidates")).isEqualTo(SchemaContracts.JSON.valueToTree(expected));
         var subjects=new ArrayList<Object>(expected);subjects.add(null);
-        assertThat(SchemaContracts.parse(client.output.schema()).path("properties").path("needs").path("items").path("properties").path("subject").path("enum"))
-            .isEqualTo(SchemaContracts.JSON.valueToTree(subjects));
+        assertThat(branch(client.output,"code").path("properties").path("subject").path("enum")).isEqualTo(SchemaContracts.JSON.valueToTree(subjects));
+        // 설비 의도는 코드 전용 후보를 고를 수 없습니다.
+        var equipment=new ArrayList<Object>(List.of("PHOTO_001","A_1","OLD_001"));equipment.add(null);
+        assertThat(branch(client.output,"registration").path("properties").path("subject").path("enum")).isEqualTo(SchemaContracts.JSON.valueToTree(equipment));
+    }
+    /** 대상 허용 집합이 같은 의도끼리 묶인 분기 중 그 의도를 가진 분기입니다. */
+    static tools.jackson.databind.JsonNode branch(StructuredOutput output,String intent) {
+        for(var branch:SchemaContracts.parse(output.wire()).path("properties").path("needs").path("items").path("anyOf"))
+            for(var id:branch.path("properties").path("intent").path("enum"))if(id.asString().equals(intent))return branch;
+        throw new AssertionError("분기가 없습니다: "+intent);
     }
     @Test void codeTokenLengthTrimmingAndShapeBoundaries() {
         for(String term:List.of("EquipmentContextRegistry","EQP_PORT_STATUS_CHG","nori.ai.integration.enabled","readRegistration","PHOTO_001","A_1","a".repeat(62)+"B1")) {
@@ -61,18 +69,15 @@ class CodeTermClassificationTest {
             var client=new Capture("code",term);assertThat(classify(client,term,true,intents(),List.of())).as(term).isEqualTo(new ClassificationService.Rejected(ErrorCode.CONTRACT_INVALID,1,List.of()));
         }
     }
-    @Test void hiddenCodeIntentLeavesMessagesAndSchemaByteIdenticalToFrozenPreStepSevenInput() throws Exception {
+    @Test void hiddenCodeIntentLeavesMessagesAndSchemaByteIdenticalToDeclarationsWithoutCode() throws Exception {
         String question="PHOTO_001 EquipmentContextRegistry EQP_PORT_STATUS_CHG nori.ai.integration.enabled git.searchCode";
-        // 고정 자료는 현재 메시지 생성 순서와 canonical 출력 스키마에서 작성했습니다.
+        // 고정 자료는 코드 의도를 선언하지 않은 입력의 메시지와 전송 출력 스키마입니다.
         var legacy=new Capture("registration","PHOTO_001");classify(legacy,question,false,IntentTestFixtures.INTENTS,List.of());
         var hidden=new Capture("registration","PHOTO_001");classify(hidden,question,false,intents(),List.of());
         for(var client:List.of(legacy,hidden)) {
             assertThat(client.messages.getFirst().content()).isEqualTo("분류 지시");
             assertThat(client.messages.getLast().content().getBytes(StandardCharsets.UTF_8)).isEqualTo(resource("hidden-code-user.json"));
-            var schema=(tools.jackson.databind.node.ObjectNode)SchemaContracts.JSON.readTree(client.output.schema());
-            var item=(tools.jackson.databind.node.ObjectNode)schema.path("properties").path("needs").path("items");
-            ((tools.jackson.databind.node.ObjectNode)item.get("properties")).remove("request");item.set("required",SchemaContracts.JSON.valueToTree(List.of("intent","subject")));
-            assertThat(SchemaContracts.canonicalize(schema.toString())).isEqualTo(SchemaContracts.canonicalize(new String(resource("hidden-code-schema.json"),StandardCharsets.UTF_8)));
+            assertThat(client.output.wire().getBytes(StandardCharsets.UTF_8)).isEqualTo(resource("hidden-code-schema.json"));
         }
         assertThat(hidden.messages).isEqualTo(legacy.messages);assertThat(hidden.output.schema()).isEqualTo(legacy.output.schema());
     }

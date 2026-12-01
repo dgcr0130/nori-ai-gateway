@@ -35,6 +35,21 @@ public record ClassificationIntent(String id, String description, List<String> t
 
     public String subjectField() {return switch(subjectKind){case CODE_TERM->"q";case SCENARIO_KIND->"scenarioKind";case EQP->"eqp";};}
 
+    /** 분류 모델이 요구 구간마다 먼저 고르는 동작 이름 전체입니다. 동작은 판단 순서를 만들 뿐 의도 선택을 제한하지 않습니다. */
+    public static final List<String> ACTS = List.of("lookup", "explain", "execute", "outOfScope", "locateCode", "investigate", "capabilities");
+
+    /** 이 의도가 처리하는 요구 동작입니다. 거절 의도는 쓰기 실행 요청과 범위 밖 요청을 모두 받습니다. */
+    public List<String> acts() {
+        if (subjectKind == SubjectKind.CODE_TERM) return List.of("locateCode");
+        return switch (taskType) {
+            case LIVE_QUERY -> List.of("lookup");
+            case KNOWLEDGE_QUERY -> List.of("explain");
+            case UNSUPPORTED_REQUEST -> List.of("execute", "outOfScope");
+            case INCIDENT_ANALYSIS -> List.of("investigate");
+            case GENERAL_QUERY -> List.of("capabilities");
+        };
+    }
+
     public boolean visible(RegistryView view) {
         return toolIds.isEmpty() || toolIds.stream().anyMatch(id -> view.find(id).isPresent());
     }

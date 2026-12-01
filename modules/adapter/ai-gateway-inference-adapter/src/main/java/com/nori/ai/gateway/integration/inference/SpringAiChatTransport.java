@@ -37,7 +37,7 @@ public final class SpringAiChatTransport implements ChatTransport {
             com.nori.ai.gateway.core.llm.StructuredOutput output) {
         var builder = model.getOptions().mutate().maxTokens(maxTokens).timeout(timeout);
         if (output != null) builder.responseFormat(OpenAiChatModel.ResponseFormat.builder()
-            .type(OpenAiChatModel.ResponseFormat.Type.JSON_SCHEMA).jsonSchema(output.schema()).strict(true).build());
+            .type(OpenAiChatModel.ResponseFormat.Type.JSON_SCHEMA).jsonSchema(output.wire()).strict(true).build());
         OpenAiChatOptions options = builder.build();
         var normalized = renderer.normalize(messages);
         // 메시지 본문은 호출부 LLM_CHAT_REQUEST가 기록하므로 여기서는 실제 전송 옵션과 병합 뒤 메시지 수만 남깁니다.

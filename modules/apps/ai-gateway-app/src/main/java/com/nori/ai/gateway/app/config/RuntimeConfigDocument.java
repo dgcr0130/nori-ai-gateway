@@ -243,9 +243,10 @@ public record RuntimeConfigDocument(Map<String, Object> gateway, Capacity capaci
         for (Object entry : child(gateway, "systems").values()) {
             var system = object(entry);
             fields(system, "issuer", "serviceTokenSha256File", "actorJwksFile", "reviewPermission", "backendUrl", "gatewayTokenFile",
-                    "intents", "tools", "documents", "apps", "traces", "repositories", "glossary");
+                    "intents", "tools", "documents", "apps", "traces", "repositories", "glossary", "classificationExamples");
             for (var section : Map.of(
                     "intents", List.of("id", "description", "toolIds", "subjectRequired", "subjectKind", "periodRequirement", "taskType", "documentSearch", "answerTable", "documentKeys", "documentQuery", "documentQuoteOverview"),
+                    "classificationExamples", List.of("question", "needs"),
                     "tools", List.of("id", "description", "inputSchema", "outputSchema", "requiredPermissions", "timeoutMs", "authenticatedSelf"),
                     "documents", List.of("bucket", "prefix", "requiredPermissions"), "apps", List.of("name", "namespace", "requiredPermissions"),
                     "traces", List.of("service", "namespace", "requiredPermissions"), "repositories", List.of("projectId", "ref", "pathPrefix", "requiredPermissions")).entrySet())

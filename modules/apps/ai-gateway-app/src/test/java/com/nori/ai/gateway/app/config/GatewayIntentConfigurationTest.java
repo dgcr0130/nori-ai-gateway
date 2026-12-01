@@ -48,6 +48,26 @@ class GatewayIntentConfigurationTest {
         assertThat(schema.path("properties").path("eqp").path("type").asString()).isEqualTo("string");
         assertThat(schema.path("properties").path("eqp").path("minLength").asInt()).isOne();assertThat(schema.path("properties").path("eqp").path("maxLength").asInt()).isEqualTo(64);
     }
+    @Test void actualSystemYamlCarriesClassificationExamplesOfDeclaredIntentsOnly()throws Exception {
+        Path config=Path.of(System.getProperty("aigw.rootDir")).resolve("config/ai-gateway.yaml");
+        var environment=new StandardEnvironment();
+        for(var source:new YamlPropertySourceLoader().load("intent-config",new FileSystemResource(config)))environment.getPropertySources().addLast(source);
+        var tc=GatewaySystemsProperties.load(environment).systems().get("TC");
+        var declared=tc.intents().stream().map(i->i.id()).collect(java.util.stream.Collectors.toSet());
+        assertThat(tc.classificationExamples()).isNotEmpty().allSatisfy(example->assertThat(example.needs()).allSatisfy(need->assertThat(declared).contains(need.intent())));
+        // 실행 설정 revision 의 키 허용 목록도 같은 선례 선언을 받습니다.
+        assertThatCode(()->RuntimeConfigDocument.read(config)).doesNotThrowAnyException();
+        // 동작이 여럿인 unsupported 선례는 동작을 모두 선언합니다.
+        assertThat(tc.classificationExamples()).flatMap(example->example.needs()).filteredOn(need->need.intent().equals("unsupported")).isNotEmpty()
+            .allSatisfy(need->assertThat(need.act()).isIn("execute","outOfScope"));
+        for(var need:List.of(new com.nori.ai.gateway.core.llm.ClassificationExamples.Need("missing",null),
+                new com.nori.ai.gateway.core.llm.ClassificationExamples.Need("unsupported",null),
+                new com.nori.ai.gateway.core.llm.ClassificationExamples.Need("status",null,"explain"))) {
+            var example=new com.nori.ai.gateway.core.llm.ClassificationExamples.Example("질문",List.of(need));
+            assertThatThrownBy(()->new GatewaySystemsProperties.SystemConfig(tc.issuer(),tc.serviceTokenSha256File(),tc.actorJwksFile(),tc.backendUrl(),tc.gatewayTokenFile(),tc.tools(),tc.documents(),tc.apps(),
+                tc.repositories(),tc.traces(),tc.reviewPermission(),tc.glossary(),tc.intents(),List.of(example))).isInstanceOf(IllegalArgumentException.class);
+        }
+    }
     @Test void loaderBindsACustomIntentDescriptionAndPlanValuesWithoutTcSpecificCode(){
         var environment=new org.springframework.mock.env.MockEnvironment()
             .withProperty("ai.gateway.systems.TC.issuer","fixture").withProperty("ai.gateway.systems.TC.serviceTokenSha256File","fixture.sha")

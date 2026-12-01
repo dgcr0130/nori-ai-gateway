@@ -24,7 +24,11 @@ import static org.junit.jupiter.api.Assertions.*;
 @Isolated
 class LlmGoldenClassificationTest {
     record GoldenCase(String id, String question, String referenceTime, String timezone,
-            List<History> historyPairs, JsonNode expected) {}
+            List<History> historyPairs, JsonNode expected, List<Map<String,String>> selectedResourceRefs) {
+        GoldenCase(String id, String question, String referenceTime, String timezone, List<History> historyPairs, JsonNode expected) {
+            this(id, question, referenceTime, timezone, historyPairs, expected, List.of());
+        }
+    }
     record History(String question, String answer, List<Map<String,String>> resourceRefs) {}
 
     private final Path root = Path.of(Objects.requireNonNull(System.getProperty("aigw.rootDir"),

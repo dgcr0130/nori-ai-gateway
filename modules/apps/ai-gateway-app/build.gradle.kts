@@ -97,6 +97,10 @@ tasks.register<Test>("currentModelWorkflowTest") {
     filter.includeTestsMatching("com.nori.ai.gateway.app.job.CurrentModelWorkflowIT")
     filter.includeTestsMatching("com.nori.ai.gateway.app.golden.LlmGoldenClassificationTest")
     filter.includeTestsMatching("com.nori.ai.gateway.app.golden.LlmGoldenCompositionTest")
+    // 대량 분류 평가는 세트 경로를 넘긴 실행에서만 동작하며 지정하지 않으면 건너뜁니다.
+    filter.includeTestsMatching("com.nori.ai.gateway.app.golden.LlmClassificationEvaluationTest")
+    for (key in listOf("aigw.classificationEvalSet", "aigw.classificationEvalReport", "aigw.classificationEvalOnly"))
+        systemProperty(key, providers.gradleProperty(key).orElse("").get())
     val measurement = providers.gradleProperty("aigw.workflowMeasurementId").orElse("")
     inputs.file(rootProject.file("config/ai-gateway.yaml"))
     inputs.dir(rootProject.file("config/model-profiles"))

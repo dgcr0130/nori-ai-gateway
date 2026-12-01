@@ -72,13 +72,14 @@ public final class CitedHistoryContext {
 
     public static StructuredOutput output(StructuredOutput needsOutput, String question, List<Pair> available) {
         validatePairs(available);
-        var root = (ObjectNode) SchemaContracts.JSON.readTree(needsOutput.schema());
+        // needs 의 생성 순서를 유지하도록 전송 순서 원문에 historyRef 를 덧붙입니다.
+        var root = (ObjectNode) SchemaContracts.JSON.readTree(needsOutput.wire());
         if (!root.path("properties").isObject() || root.path("properties").size() != 1 || !root.path("properties").has("needs") || root.path("properties").has("historyRef")) throw invalid();
         var refs = new ArrayList<Object>(); refs.add(null);
         if (referential(question)) available.forEach(pair -> refs.add(pair.ref()));
         ((ObjectNode) root.get("properties")).set("historyRef", SchemaContracts.JSON.valueToTree(Map.of("enum", refs)));
         ((tools.jackson.databind.node.ArrayNode) root.get("required")).add("historyRef");
-        return new StructuredOutput(SchemaContracts.JSON.writeValueAsString(root));
+        return StructuredOutput.ordered(SchemaContracts.JSON.writeValueAsString(root));
     }
 
     /** needs를 복구·수정하지 않고 내부 참조만 검증·분리합니다. 의도의 문서 전용 여부는 분류기가 선언과 대조합니다. */

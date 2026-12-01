@@ -13,11 +13,15 @@ import java.util.*;
 public final class ClassificationService {
     public record Request(VerifiedSystemScope scope,String conversationId,String jobId,CancellationToken cancellation,JobRequestInput input) {}
     public record HistoryPair(String question,String answer) {}
-    public record Context(RegistryView tools,List<HistoryPair> history,Map<String,String> glossary,int historyPairs,List<CitedHistoryContext.Pair> references,List<ClassificationIntent> intents){
+    /** @param examples 소유 시스템 설정의 분류 선례. 현재 공개된 의도만으로 이뤄진 선례 중 가까운 것을 모델에 보입니다. */
+    public record Context(RegistryView tools,List<HistoryPair> history,Map<String,String> glossary,int historyPairs,List<CitedHistoryContext.Pair> references,List<ClassificationIntent> intents,List<ClassificationExamples.Example> examples){
         public Context(RegistryView tools,List<HistoryPair> history,Map<String,String> glossary,int historyPairs){this(tools,history,glossary,historyPairs,List.of(),List.of());}
         public Context(RegistryView tools,List<HistoryPair> history,Map<String,String> glossary,int historyPairs,List<CitedHistoryContext.Pair> references){this(tools,history,glossary,historyPairs,references,List.of());}
-        public Context{intents=ClassificationIntent.checked(intents);history=List.copyOf(history);glossary=Map.copyOf(glossary);references=List.copyOf(references);if(historyPairs<0||historyPairs>4||references.size()>4)throw new IllegalArgumentException("대화 쌍 상한이 잘못되었습니다");}
+        public Context(RegistryView tools,List<HistoryPair> history,Map<String,String> glossary,int historyPairs,List<CitedHistoryContext.Pair> references,List<ClassificationIntent> intents){this(tools,history,glossary,historyPairs,references,intents,List.of());}
+        public Context{intents=ClassificationIntent.checked(intents);history=List.copyOf(history);glossary=Map.copyOf(glossary);references=List.copyOf(references);examples=List.copyOf(examples);if(historyPairs<0||historyPairs>4||references.size()>4)throw new IllegalArgumentException("대화 쌍 상한이 잘못되었습니다");}
     }
+    /** 모델에 보이는 선례 수입니다. */
+    static final int EXAMPLES=4;
     @FunctionalInterface public interface ContextSource {Context load(Request request);}
     public sealed interface Result permits Classified,Rejected,Unavailable,BudgetExceeded{int calls();}
     public record Classified(Classification classification,int calls)implements Result{}
@@ -32,10 +36,10 @@ public final class ClassificationService {
     public Result classify(Request request){
         expiry.assertLive(request.cancellation());var context=source.load(request);if(!context.tools().ownerSystem().equals(request.scope().boundSystem()))throw new IllegalArgumentException("분류 시스템 결속이 다릅니다");
         var history=new ArrayList<>(context.history());while(history.size()>context.historyPairs())history.removeFirst();
-        List<ChatMessage> messages;
-        for(;;){messages=messages(request,context,history);int tokens=counter.count(messages);if(policy.violations(CallType.CLASSIFY,tokens,policy.budget(CallType.CLASSIFY).requestMaxTokens()).isEmpty())break;if(history.isEmpty()){try(var observed=observer.open(request.jobId(),CallType.CLASSIFY,messages)){audit.record(LlmCallAudit.attempt(request.scope(),request.conversationId(),request.jobId(),CallType.CLASSIFY,policy.budget(CallType.CLASSIFY).requestMaxTokens(),InferenceClient.ChatOutcome.budgetExceeded(tokens),ErrorCode.INPUT_BUDGET_EXCEEDED,List.of()));}return new BudgetExceeded(0);}history.removeFirst();}
+        List<ChatMessage> messages;var examples=examples(request,context);
+        for(;;){messages=messages(request,context,history,examples);int tokens=counter.count(messages);if(policy.violations(CallType.CLASSIFY,tokens,policy.budget(CallType.CLASSIFY).requestMaxTokens()).isEmpty())break;if(history.isEmpty()){try(var observed=observer.open(request.jobId(),CallType.CLASSIFY,messages)){audit.record(LlmCallAudit.attempt(request.scope(),request.conversationId(),request.jobId(),CallType.CLASSIFY,policy.budget(CallType.CLASSIFY).requestMaxTokens(),InferenceClient.ChatOutcome.budgetExceeded(tokens),ErrorCode.INPUT_BUDGET_EXCEEDED,List.of()));}return new BudgetExceeded(0);}history.removeFirst();}
         var visible=ClassificationIntent.visible(context.intents(),context.tools());
-        var baseOutput=ClassificationOutputSchema.create(visible,candidates(request,context,history));
+        var baseOutput=ClassificationOutputSchema.create(visible,candidates(request,context,history),candidates(request,context,history,false),intent->selfRead(intent,context));
         var references=retainedReferences(context,request.input().maskedQuestion(),history);
         var output=references.isEmpty()?baseOutput:CitedHistoryContext.output(baseOutput,request.input().maskedQuestion(),references);
         if(answers.count(output.schema())>policy.budget(CallType.CLASSIFY).inputLimit()) {
@@ -77,14 +81,30 @@ public final class ClassificationService {
         audit.record(LlmCallAudit.attempt(request.scope(),request.conversationId(),request.jobId(),CallType.CLASSIFY,policy.budget(CallType.CLASSIFY).requestMaxTokens(),outcome,result instanceof Rejected rejected?rejected.code():null,List.of()));
         expiry.assertLive(request.cancellation());return result;
     }
-    private List<ChatMessage> messages(Request request,Context context,List<HistoryPair> history){
+    private List<ChatMessage> messages(Request request,Context context,List<HistoryPair> history,List<ClassificationExamples.Example> examples){
         var user=SchemaContracts.JSON.createObjectNode().put("question",request.input().maskedQuestion());user.set("context",modelContext(request.input()));
         user.set("historyPairs",SchemaContracts.JSON.valueToTree(history));user.set("glossary",SchemaContracts.JSON.valueToTree(context.glossary()));
-        var intents=user.putArray("intents");for(var intent:ClassificationIntent.visible(context.intents(),context.tools()))intents.addObject().put("id",intent.id()).put("description",intent.description());
+        var intents=user.putArray("intents");for(var intent:ClassificationIntent.visible(context.intents(),context.tools())){var item=intents.addObject().put("id",intent.id()).put("description",intent.description());var acts=item.putArray("acts");intent.acts().forEach(acts::add);}
         user.set("subjectCandidates",SchemaContracts.JSON.valueToTree(candidates(request,context,history)));
         var references=retainedReferences(context,request.input().maskedQuestion(),history);
         if(!references.isEmpty())user.set("historyReferences",SchemaContracts.JSON.valueToTree(CitedHistoryContext.modelReferences(references)));
+        if(!examples.isEmpty()){
+            var values=user.putArray("examples");var acts=context.intents().stream().collect(java.util.stream.Collectors.toMap(ClassificationIntent::id,ClassificationIntent::acts));
+            for(var example:examples){var item=values.addObject().put("question",example.question());var needs=item.putArray("needs");for(var need:example.needs())needs.addObject().put("act",exampleAct(need,acts.get(need.intent()))).put("intent",need.intent()).put("subject",need.subject());}
+        }
         return List.of(new ChatMessage(ChatMessage.Role.SYSTEM,references.isEmpty()?prompt:CitedHistoryContext.classificationPrompt(prompt)),new ChatMessage(ChatMessage.Role.USER,SchemaContracts.JSON.writeValueAsString(user)));
+    }
+    /** 선례 need 의 동작입니다. 선언된 act 를 쓰고, 생략됐으면 의도의 유일한 동작을 씁니다. 동작이 여럿인 의도의 생략은 설정 오류입니다. */
+    private static String exampleAct(ClassificationExamples.Need need,List<String> acts){
+        if(need.act()!=null){if(!acts.contains(need.act()))throw new IllegalStateException("분류 선례 동작이 의도와 맞지 않습니다: "+need.intent()+" "+need.act());return need.act();}
+        if(acts.size()!=1)throw new IllegalStateException("동작이 여럿인 의도의 분류 선례에 동작이 없습니다: "+need.intent());
+        return acts.getFirst();
+    }
+    /** 지금 고를 수 있는 의도만으로 이뤄진 선례 중 현재 질문과 가장 가까운 것을 고릅니다. 고를 수 없는 의도를 답으로 보이지 않습니다. */
+    private static List<ClassificationExamples.Example> examples(Request request,Context context){
+        var visible=ClassificationIntent.visible(context.intents(),context.tools()).stream().map(ClassificationIntent::id).collect(java.util.stream.Collectors.toSet());
+        var usable=context.examples().stream().filter(example->example.needs().stream().allMatch(need->visible.contains(need.intent()))).toList();
+        return usable.isEmpty()?List.of():new ClassificationExamples(usable).nearest(request.input().maskedQuestion(),EXAMPLES);
     }
     private static List<String> candidates(Request request,Context context,List<HistoryPair> history){
         boolean codeTerms=ClassificationIntent.visible(context.intents(),context.tools()).stream().anyMatch(intent->intent.subjectKind()==ClassificationIntent.SubjectKind.CODE_TERM);
@@ -115,13 +135,16 @@ public final class ClassificationService {
         var needs=new ArrayList<Classification.Need>();var selected=new ArrayList<ClassificationIntent>();
         var targets=new LinkedHashSet<ResourceRef>();var missing=new LinkedHashSet<String>();
         for(var value:values){
-            // 저장된 구 응답은 읽되 새 응답의 요구 문구는 반드시 현재 질문의 원문 구간이어야 합니다.
-            boolean hasRequest=value.has("request");keys(value,hasRequest?Set.of("intent","subject","request"):Set.of("intent","subject"));String id=string(value.get("intent"),128);
-            String requestText=hasRequest?string(value.get("request"),1000):null;
-            if(requestText!=null&&!request.input().maskedQuestion().contains(requestText))throw invalid(LlmDiagnostic.CLASSIFY_SHAPE);
+            // 저장된 구 응답은 읽되 새 응답의 요구 문구는 앞뒤 공백을 뺀 값이 현재 질문의 원문 구간이어야 합니다.
+            // 동작은 판단 순서용이라 정해진 이름이기만 하면 되고 의도 선택을 제한하지 않습니다.
+            boolean hasRequest=value.has("request"),hasAct=value.has("act");if(hasAct&&!hasRequest)throw invalid();
+            keys(value,hasAct?Set.of("act","intent","subject","request"):hasRequest?Set.of("intent","subject","request"):Set.of("intent","subject"));String id=string(value.get("intent"),128);
+            String requestText=hasRequest?string(value.get("request"),1000).strip():null;
+            if(requestText!=null&&(requestText.isEmpty()||!request.input().maskedQuestion().contains(requestText)))throw invalid(LlmDiagnostic.CLASSIFY_SHAPE);
+            if(hasAct&&!ClassificationIntent.ACTS.contains(string(value.get("act"),32)))throw invalid(LlmDiagnostic.CLASSIFY_SHAPE);
             var intent=visible.stream().filter(i->i.id().equals(id)).findFirst().orElseThrow(()->invalid(LlmDiagnostic.CLASSIFY_TOOL));
             String subject=value.get("subject").isNull()?null:string(value.get("subject"),256);
-            if(subject!=null&&intent.toolIds().stream().map(context.tools()::find).flatMap(Optional::stream).anyMatch(com.nori.ai.gateway.core.registry.CapabilityManifest::authenticatedSelfRead))throw invalid(LlmDiagnostic.CLASSIFY_TARGET);
+            if(subject!=null&&selfRead(intent,context))throw invalid(LlmDiagnostic.CLASSIFY_TARGET);
             boolean codeTerm=intent.subjectKind()==ClassificationIntent.SubjectKind.CODE_TERM;
             if(subject!=null&&!(codeTerm?candidates:eqpCandidates).contains(subject))throw invalid(LlmDiagnostic.CLASSIFY_TARGET);
             if(intent.subjectKind()==ClassificationIntent.SubjectKind.SCENARIO_KIND||intent.subjectRequired()&&subject==null)missing.add(intent.subjectField());
@@ -133,6 +156,8 @@ public final class ClassificationService {
         String retry=context.glossary().isEmpty()?search:search+" "+String.join(" ",new TreeMap<>(context.glossary()).values());
         return new Classified(new Classification(ClassificationIntent.taskType(selected),List.of(),List.copyOf(targets),Map.of(),search,retry,Optional.empty(),needs),1);
     }
+    /** 인증된 본인 정보만 읽는 의도는 대상을 받지 않습니다. */
+    private static boolean selfRead(ClassificationIntent intent,Context context){return intent.toolIds().stream().map(context.tools()::find).flatMap(Optional::stream).anyMatch(com.nori.ai.gateway.core.registry.CapabilityManifest::authenticatedSelfRead);}
     private static void keys(JsonNode node,Set<String> keys){if(node==null||!node.isObject()||!Set.copyOf(node.propertyNames()).equals(keys))throw invalid();}
     private static String string(JsonNode node,int max){if(node==null||!node.isString()||node.asString().isEmpty()||node.asString().codePointCount(0,node.asString().length())>max)throw invalid();return node.asString();}
     private static InvalidOutput invalid(){return invalid(LlmDiagnostic.CLASSIFY_SHAPE);}
