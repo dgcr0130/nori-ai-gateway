@@ -29,15 +29,25 @@ public final class ClassificationService {
     public record Unavailable(int calls)implements Result{}
     public record BudgetExceeded(int calls)implements Result{}
     private final InferenceClient inference;private final TokenBudgetPolicy policy;private final AnswerTokenCounting answers;private final PromptTokenCounting counter;
-    private final ExpiryCheckpoint expiry;private final LlmCallObserver observer;private final LlmCallAudit audit;private final String prompt;private final ContextSource source;
+    private final ExpiryCheckpoint expiry;private final LlmCallObserver observer;private final LlmCallAudit audit;private final String prompt;private final ContextSource source;private final ClassificationExamples precedents;
+    /** 선례 벡터를 다른 서비스와 나누지 않고 선례를 한 건씩 임베딩하는 단독 서비스입니다. */
     public ClassificationService(InferenceClient inference,TokenBudgetPolicy policy,AnswerTokenCounting answers,PromptTokenCounting counter,ExpiryCheckpoint expiry,LlmCallObserver observer,LlmCallAudit audit,String prompt,ContextSource source){
-        this.inference=inference;this.policy=policy;this.answers=answers;this.counter=counter;this.expiry=expiry;this.observer=observer;this.audit=audit;this.prompt=Objects.requireNonNull(prompt);this.source=source;
+        this(inference,policy,answers,counter,expiry,observer,audit,prompt,source,new ClassificationExamples(1));
+    }
+    /** @param precedents 선례 벡터 보관소. 같은 임베딩 모델을 쓰는 서비스들이 함께 쓰며 운영 묶음은 만들 때 선례 벡터를 미리 채웁니다. */
+    public ClassificationService(InferenceClient inference,TokenBudgetPolicy policy,AnswerTokenCounting answers,PromptTokenCounting counter,ExpiryCheckpoint expiry,LlmCallObserver observer,LlmCallAudit audit,String prompt,ContextSource source,ClassificationExamples precedents){
+        this.inference=inference;this.policy=policy;this.answers=answers;this.counter=counter;this.expiry=expiry;this.observer=observer;this.audit=audit;this.prompt=Objects.requireNonNull(prompt);this.source=source;this.precedents=Objects.requireNonNull(precedents);
     }
     public Result classify(Request request){
         expiry.assertLive(request.cancellation());var context=source.load(request);if(!context.tools().ownerSystem().equals(request.scope().boundSystem()))throw new IllegalArgumentException("분류 시스템 결속이 다릅니다");
         var history=new ArrayList<>(context.history());while(history.size()>context.historyPairs())history.removeFirst();
-        List<ChatMessage> messages;var examples=examples(request,context);
-        for(;;){messages=messages(request,context,history,examples);int tokens=counter.count(messages);if(policy.violations(CallType.CLASSIFY,tokens,policy.budget(CallType.CLASSIFY).requestMaxTokens()).isEmpty())break;if(history.isEmpty()){try(var observed=observer.open(request.jobId(),CallType.CLASSIFY,messages)){audit.record(LlmCallAudit.attempt(request.scope(),request.conversationId(),request.jobId(),CallType.CLASSIFY,policy.budget(CallType.CLASSIFY).requestMaxTokens(),InferenceClient.ChatOutcome.budgetExceeded(tokens),ErrorCode.INPUT_BUDGET_EXCEEDED,List.of()));}return new BudgetExceeded(0);}history.removeFirst();}
+        List<ChatMessage> messages;List<ClassificationExamples.Example> examples;
+        // 선례를 고르는 임베딩이 실패하면 선례 없이 분류하지 않고 분류를 실패시킵니다.
+        try{examples=examples(request,context);}
+        catch(InferenceClient.EmbeddingFailed unavailable){com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(ClassificationService.class.getName()),"CLASSIFICATION_EXAMPLES_UNAVAILABLE",unavailable);expiry.assertLive(request.cancellation());return new Unavailable(0);}
+        // 이력은 선례 없이 예산에 맞춥니다. 선례는 남은 예산에 가까운 것부터 들어가는 만큼만 붙이므로 선례 때문에 이력이 빠지거나 분류가 실패하지 않습니다.
+        for(;;){messages=messages(request,context,history,List.of());int tokens=counter.count(messages);if(fits(tokens))break;if(history.isEmpty()){try(var observed=observer.open(request.jobId(),CallType.CLASSIFY,messages)){audit.record(LlmCallAudit.attempt(request.scope(),request.conversationId(),request.jobId(),CallType.CLASSIFY,policy.budget(CallType.CLASSIFY).requestMaxTokens(),InferenceClient.ChatOutcome.budgetExceeded(tokens),ErrorCode.INPUT_BUDGET_EXCEEDED,List.of()));}return new BudgetExceeded(0);}history.removeFirst();}
+        for(int shown=examples.size();shown>0;shown--){var withExamples=messages(request,context,history,examples.subList(0,shown));if(fits(counter.count(withExamples))){messages=withExamples;break;}}
         var visible=ClassificationIntent.visible(context.intents(),context.tools());
         var baseOutput=ClassificationOutputSchema.create(visible,candidates(request,context,history),candidates(request,context,history,false),intent->selfRead(intent,context));
         var references=retainedReferences(context,request.input().maskedQuestion(),history);
@@ -97,17 +107,19 @@ public final class ClassificationService {
         }
         return List.of(new ChatMessage(ChatMessage.Role.SYSTEM,references.isEmpty()?prompt:CitedHistoryContext.classificationPrompt(prompt)),new ChatMessage(ChatMessage.Role.USER,SchemaContracts.JSON.writeValueAsString(user)));
     }
+    /** 분류 입력 토큰 수가 분류 호출 예산(입력 한도·문맥 창) 안인지 봅니다. */
+    private boolean fits(int tokens){return policy.violations(CallType.CLASSIFY,tokens,policy.budget(CallType.CLASSIFY).requestMaxTokens()).isEmpty();}
     /** 선례 need 의 동작입니다. 선언된 act 를 쓰고, 생략됐으면 의도의 유일한 동작을 씁니다. 동작이 여럿인 의도의 생략은 설정 오류입니다. */
     private static String exampleAct(ClassificationExamples.Need need,List<String> acts){
         if(need.act()!=null){if(!acts.contains(need.act()))throw new IllegalStateException("분류 선례 동작이 의도와 맞지 않습니다: "+need.intent()+" "+need.act());return need.act();}
         if(acts.size()!=1)throw new IllegalStateException("동작이 여럿인 의도의 분류 선례에 동작이 없습니다: "+need.intent());
         return acts.getFirst();
     }
-    /** 지금 고를 수 있는 의도만으로 이뤄진 선례 중 현재 질문과 가장 가까운 것을 고릅니다. 고를 수 없는 의도를 답으로 보이지 않습니다. */
-    private static List<ClassificationExamples.Example> examples(Request request,Context context){
+    /** 지금 고를 수 있는 의도만으로 이뤄진 선례 중 현재 질문과 뜻이 가장 가까운 것을 고릅니다. 고를 수 없는 의도를 답으로 보이지 않습니다. */
+    private List<ClassificationExamples.Example> examples(Request request,Context context){
         var visible=ClassificationIntent.visible(context.intents(),context.tools()).stream().map(ClassificationIntent::id).collect(java.util.stream.Collectors.toSet());
         var usable=context.examples().stream().filter(example->example.needs().stream().allMatch(need->visible.contains(need.intent()))).toList();
-        return usable.isEmpty()?List.of():new ClassificationExamples(usable).nearest(request.input().maskedQuestion(),EXAMPLES);
+        return precedents.nearest(inference,usable,request.input().maskedQuestion(),EXAMPLES,InferenceCallContext.job(request.scope(),request.cancellation(),InferenceCallContext.Purpose.QUERY_EMBEDDING));
     }
     private static List<String> candidates(Request request,Context context,List<HistoryPair> history){
         boolean codeTerms=ClassificationIntent.visible(context.intents(),context.tools()).stream().anyMatch(intent->intent.subjectKind()==ClassificationIntent.SubjectKind.CODE_TERM);
@@ -134,6 +146,7 @@ public final class ClassificationService {
         var values=node.get("needs");if(!values.isArray()||values.isEmpty()||values.size()>4)throw invalid();
         var candidates=candidates(request,context,history);
         var eqpCandidates=candidates(request,context,history,false);
+        var historySubject=ClassificationSubjects.historySubject(request.input(),history).filter(eqpCandidates::contains);
         var visible=ClassificationIntent.visible(context.intents(),context.tools());
         var needs=new ArrayList<Classification.Need>();var selected=new ArrayList<ClassificationIntent>();
         var targets=new LinkedHashSet<ResourceRef>();var missing=new LinkedHashSet<String>();
@@ -150,6 +163,8 @@ public final class ClassificationService {
             if(subject!=null&&selfRead(intent,context))throw invalid(LlmDiagnostic.CLASSIFY_TARGET);
             boolean codeTerm=intent.subjectKind()==ClassificationIntent.SubjectKind.CODE_TERM;
             if(subject!=null&&!(codeTerm?candidates:eqpCandidates).contains(subject))throw invalid(LlmDiagnostic.CLASSIFY_TARGET);
+            // 대상이 필요한 설비 의도를 대상 없이 골랐어도 이전 대화가 가리킨 설비가 하나뿐이면 그 설비입니다. 여럿이거나 없으면 되묻습니다.
+            if(subject==null&&intent.subjectRequired()&&intent.subjectKind()==ClassificationIntent.SubjectKind.EQP)subject=historySubject.orElse(null);
             if(intent.subjectKind()==ClassificationIntent.SubjectKind.SCENARIO_KIND||intent.subjectRequired()&&subject==null)missing.add(intent.subjectField());
             if(!codeTerm&&subject!=null&&(intent.subjectRequired()||intent.documentSearch()))targets.add(new ResourceRef("EQP",subject));
             needs.add(new Classification.Need(id,subject,requestText));selected.add(intent);

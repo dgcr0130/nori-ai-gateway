@@ -136,8 +136,14 @@ public class CoreBeansConfiguration {
     @Bean @ConditionalOnProperty(name="ai.gateway.inference.mode",havingValue="enabled")
     com.nori.ai.gateway.core.llm.ClassificationService classificationService(com.nori.ai.gateway.core.port.InferenceClient inference,com.nori.ai.gateway.core.budget.TokenBudgetPolicy policy,
             com.nori.ai.gateway.integration.tokenizer.HfTokenizerCounter tokenizer,com.nori.ai.gateway.core.budget.PromptTokenCounting counter,com.nori.ai.gateway.core.expiry.ExpiryCheckpoint expiry,Optional<com.nori.ai.gateway.core.llm.LlmCallObserver> observer,
-            com.nori.ai.gateway.core.llm.LlmCallAudit audit,com.nori.ai.gateway.app.job.ClassificationInputs inputs){
-        return new com.nori.ai.gateway.core.llm.ClassificationService(inference,policy,tokenizer::countText,counter,expiry,observer.orElse(com.nori.ai.gateway.core.llm.LlmCallObserver.NONE),audit,JobConfiguration.resource(JobConfiguration.CLASSIFY_PROMPT),inputs);
+            com.nori.ai.gateway.core.llm.LlmCallAudit audit,com.nori.ai.gateway.app.job.ClassificationInputs inputs,com.nori.ai.gateway.core.llm.ClassificationExamples precedents){
+        return new com.nori.ai.gateway.core.llm.ClassificationService(inference,policy,tokenizer::countText,counter,expiry,observer.orElse(com.nori.ai.gateway.core.llm.LlmCallObserver.NONE),audit,JobConfiguration.resource(JobConfiguration.CLASSIFY_PROMPT),inputs,precedents);
+    }
+    /** 저장 revision 없는 작업의 분류기가 쓰는 선례 벡터 보관소입니다. 미리 채우지 않고 첫 분류가 선례를 임베딩합니다. 모델 프로필이 없으면 묶음 상한을 몰라 한 건씩 보냅니다. */
+    @Bean @ConditionalOnProperty(name="ai.gateway.inference.mode",havingValue="enabled")
+    com.nori.ai.gateway.core.llm.ClassificationExamples classificationExamples(org.springframework.core.env.Environment environment){
+        var selected=com.nori.ai.gateway.integration.inference.ModelProfileSettings.selected(environment);
+        return new com.nori.ai.gateway.core.llm.ClassificationExamples(selected==null?1:selected.embedding().maxBatchSize());
     }
     @Bean ToolResultContractValidator toolResultContractValidator(ContractVersionPolicy versions) { return new ToolResultContractValidator(versions); }
     @Bean ToolDispatcher toolDispatcher(CapabilityRegistry registry, PlanValidator validator, ToolResultContractValidator results,

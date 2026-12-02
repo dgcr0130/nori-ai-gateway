@@ -27,6 +27,19 @@ final class ClassificationSubjects {
         return List.copyOf(result);
     }
 
+    /**
+     * 이전 대화가 가리킨 설비 하나입니다. 화면에서 고른 설비가 없고 현재 질문에 설비 후보가 없으며
+     * 보존된 이전 사용자 질문들에서 나온 설비 후보가 정확히 하나일 때만 돌려줍니다.
+     * 이전 답변 글은 라인 코드처럼 설비가 아닌 식별자가 섞이므로 보지 않습니다.
+     */
+    static Optional<String> historySubject(JobRequestInput input,List<ClassificationService.HistoryPair> history) {
+        if(!input.selectedResourceRefs().isEmpty())return Optional.empty();
+        var current=new LinkedHashSet<String>();collect(input.maskedQuestion(),current);
+        if(!current.isEmpty())return Optional.empty();
+        var previous=new LinkedHashSet<String>();for(var pair:history)collect(pair.question(),previous);
+        return previous.size()==1?Optional.of(previous.getFirst()):Optional.empty();
+    }
+
     private static void collectCodeTerms(String text,Set<String> result) {
         var tokens=TOKEN.matcher(text);
         while(tokens.find()) {

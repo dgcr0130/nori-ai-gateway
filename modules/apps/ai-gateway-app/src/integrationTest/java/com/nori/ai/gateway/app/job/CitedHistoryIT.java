@@ -107,22 +107,22 @@ class CitedHistoryIT extends LlmStubSupport {
     }
 
     @Test void longStoredHistoryDropsOldestReferenceAndKeepsOnlyTheMatchedPairInComposer()throws Exception {
-        // v4의 간결한 분류 입력에서도 두 쌍은 넘치고 최신 한 쌍은 남도록 fixture 길이를 확보합니다.
-        seed("a".repeat(64),Set.of("AI_DOC_READ"));String padding="뺡".repeat(1100);
+        // 현재 분류 입력에서 질문 하나와 최신 한 쌍은 예산 안이고 두 쌍은 넘치도록 fixture 길이를 맞춥니다. 패딩 한 글자는 2토큰입니다.
+        seed("a".repeat(64),Set.of("AI_DOC_READ"));String padding="뺡".repeat(600);
         String firstQuestion="로그인 화면 아이디 저장 FIRSTHISTORYQZ "+padding,secondQuestion="로그인 화면 아이디 저장 SECONDHISTORYQZ "+padding;
         var first=first("long-first",firstQuestion,null);var second=first("long-second",secondQuestion,first.conversationId());
         var previous=context.getBean(JobRepository.class).findRequestInput(scope("actor"),second.jobId()).orElseThrow();
         var probe=new ClassificationService.Request(scope("actor"),second.conversationId(),"next-job",new CancellationToken(),new JobRequestInput("next-message",previous.jobSeq()+1,FOLLOW,Map.of()));
         var loaded=context.getBean(ClassificationInputs.class).load(probe);
-        var assembler=ClassificationService.class.getDeclaredMethod("messages",ClassificationService.Request.class,ClassificationService.Context.class,List.class);assembler.setAccessible(true);
-        @SuppressWarnings("unchecked")var messages=(List<com.nori.ai.gateway.core.budget.ChatMessage>)assembler.invoke(context.getBean(ClassificationService.class),probe,loaded,loaded.history());
+        var assembler=ClassificationService.class.getDeclaredMethod("messages",ClassificationService.Request.class,ClassificationService.Context.class,List.class,List.class);assembler.setAccessible(true);
+        @SuppressWarnings("unchecked")var messages=(List<com.nori.ai.gateway.core.budget.ChatMessage>)assembler.invoke(context.getBean(ClassificationService.class),probe,loaded,loaded.history(),List.of());
         var counter=context.getBean(com.nori.ai.gateway.core.budget.PromptTokenCounting.class);
         var policy=context.getBean(com.nori.ai.gateway.core.budget.TokenBudgetPolicy.class);var budget=policy.budget(CallType.CLASSIFY);
         assertThat(loaded.history()).hasSize(2);assertThat(loaded.references()).extracting(CitedHistoryContext.Pair::ref).containsExactly("H1","H2");
         int fullTokens=counter.count(messages);
         assertThat(fullTokens).as("두 대화 쌍을 포함한 CLASSIFY 입력").isGreaterThan(budget.inputLimit());
         assertThat(policy.violations(CallType.CLASSIFY,fullTokens,budget.requestMaxTokens())).contains(com.nori.ai.gateway.core.budget.TokenBudgetPolicy.Violation.INPUT_LIMIT);
-        @SuppressWarnings("unchecked")var retainedMessages=(List<com.nori.ai.gateway.core.budget.ChatMessage>)assembler.invoke(context.getBean(ClassificationService.class),probe,loaded,List.of(loaded.history().getLast()));
+        @SuppressWarnings("unchecked")var retainedMessages=(List<com.nori.ai.gateway.core.budget.ChatMessage>)assembler.invoke(context.getBean(ClassificationService.class),probe,loaded,List.of(loaded.history().getLast()),List.of());
         int retainedTokens=counter.count(retainedMessages);
         assertThat(retainedTokens).as("최신 대화 한 쌍을 포함한 CLASSIFY 입력").isLessThanOrEqualTo(budget.inputLimit());
         assertThat(policy.violations(CallType.CLASSIFY,retainedTokens,budget.requestMaxTokens())).isEmpty();

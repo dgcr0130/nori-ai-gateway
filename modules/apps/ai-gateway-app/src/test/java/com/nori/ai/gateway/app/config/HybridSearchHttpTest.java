@@ -123,7 +123,7 @@ class HybridSearchHttpTest {
             new ClassificationIntent("help","도움말",List.of(),false,ClassificationIntent.PeriodRequirement.NONE,TaskType.GENERAL_QUERY,false,false,null));
                 var glossary=mode.equals("same-query")?Map.<String,String>of():Map.of("T3","상태");
                 var inputs=mock(ClassificationInputs.class);when(inputs.load(any())).thenReturn(new ClassificationService.Context(registry.view(scope),List.of(),glossary,2,List.of(),declarations));
-                var classification=config.classificationService(client,policy,context.getBean(HfTokenizerCounter.class),context.getBean(PromptTokenCounting.class),expiry,Optional.empty(),audits::add,inputs);
+                var classification=config.classificationService(client,policy,context.getBean(HfTokenizerCounter.class),context.getBean(PromptTokenCounting.class),expiry,Optional.empty(),audits::add,inputs,new ClassificationExamples(1));
                 var request=new JobRequestInput("message",1,"설비 상태 T3",Map.of());var cancellation=new CancellationToken();
                 var result=classification.classify(new ClassificationService.Request(scope,"conversation","job",cancellation,request));assertThat(result).isInstanceOf(ClassificationService.Classified.class);
                 var classified=((ClassificationService.Classified)result).classification();var job=new JobContext("job","conversation",scope,"d".repeat(22),cancellation,InferenceMode.ENABLED,classified.jobClassification(),request);

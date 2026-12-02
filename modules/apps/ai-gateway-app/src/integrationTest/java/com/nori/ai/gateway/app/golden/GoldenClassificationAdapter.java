@@ -54,6 +54,8 @@ final class GoldenClassificationAdapter implements AutoCloseable {
     private final RecordingTransport transport;
     private final SpringAiOpenAiInferenceClient inference;
     private final LlmSettings settings;
+    /** 모든 사례가 함께 쓰는 선례 벡터입니다. 운영 묶음처럼 만들 때 설정 선례 전체를 한 번 임베딩합니다. */
+    private final ClassificationExamples precedents;
     private final ExpiryCheckpoint expiry = new ExpiryCheckpoint();
     private JsonNode clarificationReason;
 
@@ -85,6 +87,10 @@ final class GoldenClassificationAdapter implements AutoCloseable {
             inference = new SpringAiOpenAiInferenceClient(transport, embeddings,
                 new com.nori.ai.gateway.core.budget.PreCallBudgetAssert(counter, settings.policy(), tokenizer::countText),
                 new com.nori.ai.gateway.core.budget.TruncationDetector(), new GenerationSemaphore(settings.generationConcurrency()), endpoint);
+            var profile = ModelProfileSettings.selected(environment);
+            precedents = new ClassificationExamples(profile == null ? 1 : profile.embedding().maxBatchSize());
+            precedents.prepare(inference, systems.systems().values().stream().flatMap(system -> system.classificationExamples().stream()).toList(),
+                () -> InferenceCallContext.operation("SYSTEM", InferenceCallContext.OwnerKind.INDEX, new CancellationToken(), InferenceCallContext.Purpose.INDEX_EMBEDDING));
             http = created;
         } catch (RuntimeException | Error failure) {
             try { if (created != null) created.close(); }
@@ -133,7 +139,7 @@ final class GoldenClassificationAdapter implements AutoCloseable {
         // package-private factory를 직접 호출하여 CLASSIFY_PROMPT 경로·자원 로딩과 실제 앱 배선을 함께 재사용합니다.
         ClassificationService classifier = spy(GoldenClassificationAdapter.<ClassificationService>bean(core,
             "classificationService", inference, settings.policy(), tokenizer,
-            counter, expiry, Optional.empty(), (LlmCallAudit) attempt -> {}, inputs));
+            counter, expiry, Optional.empty(), (LlmCallAudit) attempt -> {}, inputs, precedents));
         doAnswer(invocation -> {
             try { return invocation.callRealMethod(); }
             catch (Exception failure) {

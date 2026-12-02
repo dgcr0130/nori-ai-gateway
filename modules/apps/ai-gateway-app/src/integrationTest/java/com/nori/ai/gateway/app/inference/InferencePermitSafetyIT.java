@@ -183,4 +183,44 @@ class InferencePermitSafetyIT {
             }
         }finally{server.stop(0);threads.shutdownNow();}
     }
+    @Test void anOperationContextHoldsOneCallSoPrecedentBatchesTakeAFreshContextEach()throws Exception{
+        var server=com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1",0),0);var threads=Executors.newVirtualThreadPerTaskExecutor();server.setExecutor(threads);
+        var batches=new CopyOnWriteArrayList<Integer>();
+        server.createContext("/v1/embeddings",exchange->{try{
+            int count=com.nori.ai.gateway.core.registry.SchemaContracts.JSON.readTree(exchange.getRequestBody().readAllBytes()).path("input").size();batches.add(count);
+            var rows=new StringJoiner(",");for(int i=0;i<count;i++)rows.add("{\"object\":\"embedding\",\"index\":"+i+",\"embedding\":[1.0,0.0,0.0]}");
+            byte[] bytes=("{\"object\":\"list\",\"data\":["+rows+"],\"model\":\"bge-m3\",\"usage\":{\"prompt_tokens\":1,\"total_tokens\":1}}").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type","application/json");exchange.sendResponseHeaders(200,bytes.length);exchange.getResponseBody().write(bytes);
+        }finally{exchange.close();}});server.start();
+        try{
+            var environment=new org.springframework.core.env.StandardEnvironment();environment.getPropertySources().remove("systemProperties");environment.getPropertySources().remove("systemEnvironment");
+            for(var source:new org.springframework.boot.env.YamlPropertySourceLoader().load("profile",new org.springframework.core.io.FileSystemResource(Path.of(System.getProperty("aigw.rootDir"),"config/ai-gateway.yaml"))))environment.getPropertySources().addLast(source);
+            var overrides=new HashMap<String,Object>();String address="http://127.0.0.1:"+server.getAddress().getPort()+"/v1",group=id(),generation=id(),embedding=id(),revision=id();
+            overrides.put("ai.gateway.inference.generation.endpoints[0].id",generation);overrides.put("ai.gateway.inference.generation.endpoints[0].resourceGroup",group);overrides.put("ai.gateway.inference.generation.endpoints[0].baseUrl",address);overrides.put("ai.gateway.inference.generation.endpoints[0].maxConcurrentRequests",1);
+            overrides.put("ai.gateway.inference.embedding.endpoints[0].id",embedding);overrides.put("ai.gateway.inference.embedding.endpoints[0].resourceGroup",group);overrides.put("ai.gateway.inference.embedding.endpoints[0].baseUrl",address);overrides.put("ai.gateway.inference.embedding.endpoints[0].maxConcurrentRequests",1);
+            overrides.put("ai.gateway.inference.resourceGroups."+group+".maxConcurrentRequests",1);overrides.put("ai.gateway.inference.resourceGroups."+group+".physicalResourceId","physical-"+group);
+            overrides.put("ai.gateway.inference.profiles.generation.tc-chat-current.serverModel","qwen3:4b");overrides.put("ai.gateway.inference.profiles.embedding.tc-embedding-current.serverModel","bge-m3");overrides.put("ai.gateway.inference.profiles.embedding.tc-embedding-current.dimensions",3);
+            environment.getPropertySources().addFirst(new org.springframework.core.env.MapPropertySource("isolation",overrides));
+            var inference=com.nori.ai.gateway.integration.inference.ModelProfileSettings.inferenceIdentity(environment);
+            String document=com.nori.ai.gateway.core.registry.SchemaContracts.JSON.writeValueAsString(Map.of("systems",Map.of("TC",Map.of()),"inference",inference));
+            config.prepare(new RuntimeConfigRepository.Revision(revision,HASH,document,"fixture","pipeline","job","commit",HASH,HASH,HASH,HASH,"fixture-v2",5,25,60,180,Map.of("GROUP:"+group,1L,"ENDPOINT:"+generation,1L,"ENDPOINT:"+embedding,1L)));
+            try(var runtime=new com.nori.ai.gateway.integration.inference.RevisionInferenceRuntime(environment,new GenerationSemaphore(1),(transport,counts)->transport,revision,permits)){
+                var needs=List.of(new com.nori.ai.gateway.core.llm.ClassificationExamples.Need("status",null));
+                var examples=List.of(new com.nori.ai.gateway.core.llm.ClassificationExamples.Example("PHOTO_001 설비 상태 알려줘",needs),
+                    new com.nori.ai.gateway.core.llm.ClassificationExamples.Example("모델 새로 만들려면 어떻게 해?",needs),new com.nori.ai.gateway.core.llm.ClassificationExamples.Example("로그인 화면은 어디야?",needs));
+                java.util.function.Supplier<InferenceCallContext> fresh=()->InferenceCallContext.operation("SYSTEM",InferenceCallContext.OwnerKind.INDEX,new CancellationToken(),InferenceCallContext.Purpose.INDEX_EMBEDDING);
+                // 작업 단위 문맥은 실행권 장부에 작업 행 하나로 기록되므로, 같은 문맥으로 두 번째 묶음을 보내면 작업 행이 겹쳐 임베딩 실패가 됩니다.
+                var reused=fresh.get();
+                assertThatThrownBy(()->new com.nori.ai.gateway.core.llm.ClassificationExamples(1).prepare(runtime.client,examples,()->reused))
+                    .isInstanceOfSatisfying(com.nori.ai.gateway.core.port.InferenceClient.EmbeddingFailed.class,failure->assertThat(org.springframework.dao.DataIntegrityViolationException.class.isAssignableFrom(load(failure.errorClass()))).as(failure.errorClass()).isTrue());
+                assertThat(batches).containsExactly(1);
+                // 묶음마다 새 문맥을 받으면 모든 묶음이 실행권을 얻어 임베딩되고, 분류할 때는 질문만 임베딩합니다.
+                batches.clear();var precedents=new com.nori.ai.gateway.core.llm.ClassificationExamples(1);precedents.prepare(runtime.client,examples,fresh);
+                assertThat(batches).containsExactly(1,1,1);
+                assertThat(precedents.nearest(runtime.client,examples,"PHOTO_002 설비 상태 알려줘",2,fresh.get())).hasSize(2);
+                assertThat(batches).containsExactly(1,1,1,1);assertThat(held(group)).isZero();
+            }
+        }finally{server.stop(0);threads.shutdownNow();}
+    }
+    private static Class<?> load(String name){try{return Class.forName(name);}catch(ClassNotFoundException missing){throw new AssertionError("임베딩 실패 원인 클래스를 찾을 수 없습니다: "+name,missing);}}
 }

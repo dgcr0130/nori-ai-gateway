@@ -62,11 +62,11 @@ class ClassificationStructuredOutputTest {
             assertThat(classify(SchemaContracts.JSON.writeValueAsString(Map.of("needs",List.of(invalid))),view)).as(invalid.toString()).isEqualTo(new ClassificationService.Rejected(ErrorCode.CONTRACT_INVALID,1,List.of()));
     }
     @Test void intentsCarryActsAndOnlyExamplesOfVisibleIntentsAreSentNearestFirst(){
-        var messages=new ArrayList<List<ChatMessage>>();
+        var messages=new ArrayList<List<ChatMessage>>();var embedded=new ArrayList<String>();
         var client=new InferenceClient(){
             public ChatOutcome chat(CallType type,List<ChatMessage> sent,int max){throw new AssertionError("제약 진입점이어야 합니다");}
             public ChatOutcome chat(CallType type,List<ChatMessage> sent,int max,CancellationToken token,StructuredOutput constraint){messages.add(List.copyOf(sent));return reply(requestedWire("status","CLN_001"));}
-            public List<float[]> embed(List<String> text){throw new AssertionError();}
+            public List<float[]> embed(List<String> text){embedded.addAll(text);return text.stream().map(value->value.equals("# 조회")?new float[]{1,0}:new float[]{0,1}).toList();}
         };
         var need=new ClassificationExamples.Need("status","PHOTO_001");
         var examples=List.of(new ClassificationExamples.Example("PHOTO_001 조회",List.of(need)),
@@ -77,6 +77,9 @@ class ClassificationStructuredOutputTest {
         var service=new ClassificationService(client,TokenBudgetPolicy.current(),CODEPOINTS,m->100,new ExpiryCheckpoint(),observer,a->{},"분류",
             r->new ClassificationService.Context(registry().view(SCOPE),List.of(),Map.of(),2,List.of(),INTENTS,examples));
         assertThat(service.classify(ClassificationServiceTest.request("CLN_001 조회"))).isInstanceOf(ClassificationService.Classified.class);
+        // 선례와 질문은 식별자를 가린 문장으로 임베딩하고, 가린 문장이 같은 선례는 한 번만 임베딩합니다. 질문은 마지막입니다.
+        assertThat(embedded).last().isEqualTo("# 조회");assertThat(embedded.stream().filter("# 조회"::equals).count()).isEqualTo(2);
+        assertThat(String.join(" ",embedded)).doesNotContain("PHOTO_001").doesNotContain("ETCH_009").doesNotContain("CLN_001").doesNotContain("EqpBindingService");
         var user=SchemaContracts.parse(messages.getFirst().getLast().content());
         assertThat(user.propertyNames()).last().isEqualTo("examples");
         assertThat(user.path("intents").get(0).propertyNames()).containsExactly("id","description","acts");
@@ -98,7 +101,7 @@ class ClassificationStructuredOutputTest {
         var client=new InferenceClient(){
             public ChatOutcome chat(CallType type,List<ChatMessage> sent,int max){throw new AssertionError("제약 진입점이어야 합니다");}
             public ChatOutcome chat(CallType type,List<ChatMessage> sent,int max,CancellationToken token,StructuredOutput constraint){messages.add(List.copyOf(sent));return reply(requestedWire("status","CLN_001"));}
-            public List<float[]> embed(List<String> text){throw new AssertionError();}
+            public List<float[]> embed(List<String> text){return text.stream().map(value->new float[]{1}).toList();}
         };
         var declared=List.of(new ClassificationExamples.Example("날씨 어때",List.of(new ClassificationExamples.Need("unsupported",null,"outOfScope"))));
         var service=new ClassificationService(client,TokenBudgetPolicy.current(),CODEPOINTS,m->100,new ExpiryCheckpoint(),observer,a->{},"분류",
