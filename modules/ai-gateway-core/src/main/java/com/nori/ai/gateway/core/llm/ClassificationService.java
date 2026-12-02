@@ -90,7 +90,10 @@ public final class ClassificationService {
         if(!references.isEmpty())user.set("historyReferences",SchemaContracts.JSON.valueToTree(CitedHistoryContext.modelReferences(references)));
         if(!examples.isEmpty()){
             var values=user.putArray("examples");var acts=context.intents().stream().collect(java.util.stream.Collectors.toMap(ClassificationIntent::id,ClassificationIntent::acts));
-            for(var example:examples){var item=values.addObject().put("question",example.question());var needs=item.putArray("needs");for(var need:example.needs())needs.addObject().put("act",exampleAct(need,acts.get(need.intent()))).put("intent",need.intent()).put("subject",need.subject());}
+            for(var example:examples){var item=values.addObject().put("question",example.question());var needs=item.putArray("needs");
+                for(var need:example.needs()){var value=needs.addObject().put("act",exampleAct(need,acts.get(need.intent()))).put("intent",need.intent());
+                    // 선례 질문에 적힌 식별자만 대상으로 보입니다. 이력·선택 설비로 정한 대상과 null 은 그 선례의 이력 없이 따라 할 수 없어 뺍니다.
+                    if(need.subject()!=null&&example.question().contains(need.subject()))value.put("subject",need.subject());}}
         }
         return List.of(new ChatMessage(ChatMessage.Role.SYSTEM,references.isEmpty()?prompt:CitedHistoryContext.classificationPrompt(prompt)),new ChatMessage(ChatMessage.Role.USER,SchemaContracts.JSON.writeValueAsString(user)));
     }
@@ -135,12 +138,12 @@ public final class ClassificationService {
         var needs=new ArrayList<Classification.Need>();var selected=new ArrayList<ClassificationIntent>();
         var targets=new LinkedHashSet<ResourceRef>();var missing=new LinkedHashSet<String>();
         for(var value:values){
-            // 저장된 구 응답은 읽되 새 응답의 요구 문구는 앞뒤 공백을 뺀 값이 현재 질문의 원문 구간이어야 합니다.
+            // 저장된 구 응답은 읽되 새 응답의 요구 문구는 앞뒤 공백을 뺀 토큰이 현재 질문에 순서대로 모두 있어야 하며, 아래에서 원문 구간으로 맞춥니다.
             // 동작은 판단 순서용이라 정해진 이름이기만 하면 되고 의도 선택을 제한하지 않습니다.
             boolean hasRequest=value.has("request"),hasAct=value.has("act");if(hasAct&&!hasRequest)throw invalid();
             keys(value,hasAct?Set.of("act","intent","subject","request"):hasRequest?Set.of("intent","subject","request"):Set.of("intent","subject"));String id=string(value.get("intent"),128);
             String requestText=hasRequest?string(value.get("request"),1000).strip():null;
-            if(requestText!=null&&(requestText.isEmpty()||!request.input().maskedQuestion().contains(requestText)))throw invalid(LlmDiagnostic.CLASSIFY_SHAPE);
+            if(requestText!=null&&(requestText.isEmpty()||!ClassificationRequestSpans.alignable(request.input().maskedQuestion(),requestText)))throw invalid(LlmDiagnostic.CLASSIFY_SHAPE);
             if(hasAct&&!ClassificationIntent.ACTS.contains(string(value.get("act"),32)))throw invalid(LlmDiagnostic.CLASSIFY_SHAPE);
             var intent=visible.stream().filter(i->i.id().equals(id)).findFirst().orElseThrow(()->invalid(LlmDiagnostic.CLASSIFY_TOOL));
             String subject=value.get("subject").isNull()?null:string(value.get("subject"),256);
@@ -151,6 +154,8 @@ public final class ClassificationService {
             if(!codeTerm&&subject!=null&&(intent.subjectRequired()||intent.documentSearch()))targets.add(new ResourceRef("EQP",subject));
             needs.add(new Classification.Need(id,subject,requestText));selected.add(intent);
         }
+        var spans=ClassificationRequestSpans.align(request.input().maskedQuestion(),needs.stream().map(Classification.Need::request).toList()).orElseThrow(()->invalid(LlmDiagnostic.CLASSIFY_SHAPE));
+        for(int i=0;i<needs.size();i++)needs.set(i,new Classification.Need(needs.get(i).intent(),needs.get(i).subject(),spans.get(i)));
         if(!missing.isEmpty()){observer.diagnostic(request.jobId(),CallType.CLASSIFY,LlmDiagnostic.CLASSIFY_MISSING_INPUT);return new Rejected(ErrorCode.PLAN_INVALID,1,List.copyOf(missing));}
         String search=request.input().maskedQuestion();for(var need:needs)if(need.subject()!=null&&!search.contains(need.subject()))search+=" "+need.subject();
         String retry=context.glossary().isEmpty()?search:search+" "+String.join(" ",new TreeMap<>(context.glossary()).values());

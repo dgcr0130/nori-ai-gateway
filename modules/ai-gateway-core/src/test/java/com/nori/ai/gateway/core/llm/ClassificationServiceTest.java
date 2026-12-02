@@ -25,6 +25,13 @@ class ClassificationServiceTest {
         }
         assertThat(service(new ScriptedClient(reply(IntentTestFixtures.wire("document",null)))).classify(request("모델 사용법"))).isInstanceOf(ClassificationService.Classified.class);
     }
+    @Test void aRequestWhoseTokensAreInTheQuestionIsStoredAsTheQuestionSpanItOwns() {
+        var needs=new ArrayList<Map<String,Object>>();
+        for(var value:List.of(List.of("registration","CLN_001 등록 정보"),List.of("status","CLN_001 상태"))){var need=need(value.get(0),"CLN_001");need.put("request",value.get(1));needs.add(need);}
+        var result=service(new ScriptedClient(reply(SchemaContracts.JSON.writeValueAsString(Map.of("needs",needs))))).classify(request("CLN_001 등록 정보와 상태 알려줘"));
+        assertThat(result).isInstanceOfSatisfying(ClassificationService.Classified.class,value->assertThat(value.classification().needs())
+            .containsExactly(new Classification.Need("registration","CLN_001","CLN_001 등록 정보"),new Classification.Need("status","CLN_001","상태")));
+    }
     static RegistryView view(){return registry().view(SCOPE);}
     static ObjectNode wire(){return (ObjectNode)SchemaContracts.parse(IntentTestFixtures.wire("document",null));}
     static ClassificationService.Request request(String question){return request(question,Map.of("context",Map.of("timezone","UTC","referenceTime",NOW.toString())));}
@@ -66,6 +73,12 @@ class ClassificationServiceTest {
             var input=SchemaContracts.parse(client.sent.getFirst().messages().getLast().content());
             assertThat(input.path("subjectCandidates")).isEqualTo(SchemaContracts.JSON.valueToTree(List.of(candidate)));
         }
+    }
+    @Test void anIdentifierStartingWithADigitIsACandidateOnlyWithAnUnderscoreAndALetter(){
+        var client=new ScriptedClient(reply(IntentTestFixtures.wire("status","3F_WET_02")));
+        var result=service(client).classify(request("3F_WET_02 상태 알려줘, 2026-11-24 10:30 이후 24h 5m 3_4 3F-WET-02"));
+        assertThat(result).isInstanceOfSatisfying(ClassificationService.Classified.class,value->assertThat(value.classification().needs()).containsExactly(new Classification.Need("status","3F_WET_02",null)));
+        assertThat(SchemaContracts.parse(client.sent.getFirst().messages().getLast().content()).path("subjectCandidates")).isEqualTo(SchemaContracts.JSON.valueToTree(List.of("3F_WET_02")));
     }
     @Test void retainedPhotoSubjectFlowsFromLlmSelectionIntoServerRegistrationPlan(){
         var registry=registry();var context=context(registry.view(SCOPE),List.of(new ClassificationService.HistoryPair("PHOTO_001 호기의 등록 정보를 알고 싶어.","등록 정보")),2);

@@ -81,13 +81,17 @@ class ClassificationStructuredOutputTest {
         assertThat(user.propertyNames()).last().isEqualTo("examples");
         assertThat(user.path("intents").get(0).propertyNames()).containsExactly("id","description","acts");
         for(var intent:user.path("intents"))assertThat(intent.path("acts")).isEqualTo(SchemaContracts.JSON.valueToTree(INTENTS.stream().filter(i->i.id().equals(intent.path("id").asString())).findFirst().orElseThrow().acts()));
-        // 선언에 없는 code 의도의 선례는 보이지 않고, 식별자만 다른 같은 표현이 먼저 오며 대상이 없는 need 는 subject 가 null 입니다.
+        // 선언에 없는 code 의도의 선례는 보이지 않고, 식별자만 다른 같은 표현이 먼저 옵니다.
         var sent=user.path("examples");assertThat(sent.size()).isEqualTo(ClassificationService.EXAMPLES);
         assertThat(sent.get(0).path("question").asString()).isEqualTo("PHOTO_001 조회");assertThat(sent.get(1).path("question").asString()).isEqualTo("ETCH_009 조회");
         assertThat(sent.toString()).doesNotContain("EqpBindingService");
         // 선례 need 는 모델 출력과 같은 순서로 동작을 함께 보입니다. 생략된 동작은 의도의 유일한 동작입니다.
+        // 대상은 그 선례 질문에 적힌 식별자일 때만 보이고, 다른 곳(이력·선택 설비)에서 정한 대상과 null 은 키를 뺍니다.
         assertThat(sent.get(0).path("needs")).isEqualTo(SchemaContracts.parse("[{\"act\":\"lookup\",\"intent\":\"status\",\"subject\":\"PHOTO_001\"}]"));
-        for(var example:sent)for(var value:example.path("needs"))assertThat(value.propertyNames()).containsExactly("act","intent","subject");
+        assertThat(sent.get(1).path("needs")).isEqualTo(SchemaContracts.parse("[{\"act\":\"lookup\",\"intent\":\"status\"}]"));
+        for(var example:sent)for(var value:example.path("needs"))assertThat(value.propertyNames()).containsExactlyElementsOf(
+            value.has("subject")?List.of("act","intent","subject"):List.of("act","intent"));
+        assertThat(sent.findValues("subject")).allSatisfy(subject->assertThat(subject.isString()).isTrue());
     }
     @Test void exampleActOfAMultiActIntentIsSentAsDeclaredAndAMissingOneFailsExplicitly(){
         var messages=new ArrayList<List<ChatMessage>>();
@@ -101,7 +105,7 @@ class ClassificationStructuredOutputTest {
             r->new ClassificationService.Context(registry().view(SCOPE),List.of(),Map.of(),2,List.of(),INTENTS,declared));
         service.classify(ClassificationServiceTest.request("CLN_001 조회"));
         var sent=SchemaContracts.parse(messages.getFirst().getLast().content()).path("examples");
-        assertThat(sent.get(0).path("needs")).isEqualTo(SchemaContracts.parse("[{\"act\":\"outOfScope\",\"intent\":\"unsupported\",\"subject\":null}]"));
+        assertThat(sent.get(0).path("needs")).isEqualTo(SchemaContracts.parse("[{\"act\":\"outOfScope\",\"intent\":\"unsupported\"}]"));
         var missing=List.of(new ClassificationExamples.Example("날씨 어때",List.of(new ClassificationExamples.Need("unsupported",null))));
         var failing=new ClassificationService(client,TokenBudgetPolicy.current(),CODEPOINTS,m->100,new ExpiryCheckpoint(),observer,a->{},"분류",
             r->new ClassificationService.Context(registry().view(SCOPE),List.of(),Map.of(),2,List.of(),INTENTS,missing));

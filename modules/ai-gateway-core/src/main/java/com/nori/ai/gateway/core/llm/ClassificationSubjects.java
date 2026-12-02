@@ -42,8 +42,10 @@ final class ClassificationSubjects {
         while (tokens.find()) {
             String literal = tokens.group();
             String token = literal.replaceAll("^\\.+|\\.+$", "");
-            // 점으로 구분한 도구 ID와 숫자·날짜는 설비 식별자로 승격하지 않습니다.
-            if (!token.isEmpty() && token.length() <= 64 && Character.isLetter(token.charAt(0)) && !token.contains(".")
+            // 점으로 구분한 도구 ID와 숫자·날짜·시각·단위는 설비 식별자로 승격하지 않습니다.
+            // 숫자로 시작해도 밑줄과 문자가 있으면(3F_WET_02) 그런 값의 표기가 아니므로 식별자입니다.
+            boolean leading = !token.isEmpty() && (Character.isLetter(token.charAt(0)) || token.contains("_") && token.chars().anyMatch(Character::isLetter));
+            if (leading && token.length() <= 64 && !token.contains(".")
                     && identifiers.contains(SearchText.normalize(literal))) result.add(token);
         }
     }
