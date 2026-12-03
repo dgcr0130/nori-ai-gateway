@@ -74,4 +74,6 @@ public class JobConfiguration {
     @Bean JobTimeoutSweeper jobTimeoutSweeper(QueueJobRepository queue,JobTerminalCommitter terminal,SlotLedger slots,CapacityProfile capacity,Clock clock,Optional<PausePointRegistry> pauses,ReadinessGate gate){return new JobTimeoutSweeper(queue,terminal,slots,capacity,clock,pauses,gate);}
     @Bean JobCancellationService jobCancellationService(JobRepository jobs,JobTerminalCommitter terminal,SlotLedger slots){return new JobCancellationService(jobs,terminal,slots);}
     @Bean HealthIndicator recoveryHealthIndicator(ReadinessGate gate){return ()->gate.apiReady()?Health.up().build():Health.down().build();}
+    /** liveness 그룹(halt)은 멈춘 게이트만 내립니다. 기동 준비·문서 준비 실패는 startupProbe가 같은 경로를 쓰므로 내리지 않습니다. */
+    @Bean HealthIndicator haltHealthIndicator(ReadinessGate gate){return ()->gate.halted()?Health.down().build():Health.up().build();}
 }

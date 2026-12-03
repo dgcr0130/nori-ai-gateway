@@ -45,6 +45,8 @@ public final class ReadinessGate implements ApplicationRunner,Ordered {
     public boolean admissionReady(){return ready&&knowledgeFailures.isEmpty();}
     public boolean admissionReady(String system){return ready&&!knowledgeFailures.contains(system);}
     public boolean startupReady(){return ready;}
+    /** 배경 작업 실패·완료 발행 실패·종료로 멈춘 게이트는 다시 열리지 않으므로 liveness가 이 값으로 프로세스 재시작을 요청합니다. */
+    public boolean halted(){return halted;}
     public void knowledgeUnavailable(String system){knowledgeFailures.add(system);}
     public void knowledgeRestored(String system){knowledgeFailures.remove(system);}
     /** 준비 I/O의 모니터를 기다리지 않아야 종료가 reload 소비자를 중단할 수 있습니다. */
