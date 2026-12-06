@@ -50,7 +50,8 @@ class LlmComposerFailureMappingIT extends LlmStubSupport {
         var value = payload(job.jobId());
         assertThat(value.path("blocks")).isEmpty();
         assertThat(value.path("evidence")).isEmpty();
-        assertThat(value.path("answer").path("kind").asString()).isEqualTo("NO_EVIDENCE");
+        // 관측 근거가 0건이면 모델을 부르지 않고 답변을 만들지 않습니다.
+        assertThat(value.has("answer")).isFalse();
         assertThat(scripts().scriptedCalls(job.jobId(), CallType.COMPOSER)).isZero();
         assertThat(value.path("toolSummary").get(0).path("status").asString()).isEqualTo("DENIED");
     }
@@ -61,7 +62,8 @@ class LlmComposerFailureMappingIT extends LlmStubSupport {
         var job = admitScripted("composer-budget", "EQP-001 상태 알려줘", windowOnly(), List.of(classify(wire("LQ", "EQP-001", null, null, null)), compose("FALLBACKMARK")), Optional.empty(), null);
         assertThat(terminal(job)).isEqualTo("PARTIAL");
         assertThat(result(job.jobId())).containsEntry("status", "PARTIAL").containsEntry("error_code", null);
-        assertThat(payload(job.jobId()).path("answer").path("kind").asString()).isEqualTo("NO_EVIDENCE");
+        // 예산 축소로 작성기에 보낼 근거가 0건이면 모델을 부르지 않고 답변을 만들지 않습니다.
+        assertThat(payload(job.jobId()).has("answer")).isFalse();
         assertThat(payload(job.jobId()).path("missingFields").toString()).contains("truncatedItems");
         assertThat(payload(job.jobId()).path("blocks")).isNotEmpty();
         assertThat(scripts().scriptedCalls(job.jobId(), CallType.COMPOSER)).isZero();

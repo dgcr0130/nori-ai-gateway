@@ -81,7 +81,7 @@ class TerminalOutcomeAssemblerTest {
         var checked=new com.nori.ai.gateway.core.llm.SentenceEvidenceCheck(text->List.of()).check(raw,List.of(unit));
         assertThat(checked.kind()).isEqualTo("PARTIAL");assertThat(checked.text()).isEqualTo("10[1]\n최신 자료가 아닐 수 있습니다.");assertThat(checked.citations()).singleElement().satisfies(citation->assertThat(citation.sourceType()).isEqualTo("LOG"));
         for(var status:List.of(ResultStatus.SUCCESS,ResultStatus.EMPTY,ResultStatus.STALE,ResultStatus.CONFLICT,ResultStatus.PARTIAL))for(var answer:List.of(checked,GroundedAnswer.noEvidence())) {
-            var composed=new com.nori.ai.gateway.core.llm.ComposerService.Result(ComposerOutcome.COMPOSED,Optional.of(answer.text()),1,0,0,List.of(),Optional.of(answer));
+            var composed=new com.nori.ai.gateway.core.llm.ComposerService.Result(ComposerOutcome.COMPOSED,Optional.of(answer.text()),1,List.of(),Optional.of(answer));
             var terminal=assembler.assembleAnswer(outcome(List.of(stage(status,true))),composed,InferenceMode.ENABLED);
             assertThat(terminal.resultStatus()).as(status+"/"+answer.kind()).isEqualTo(status);assertThat(terminal.resultPayload()).containsEntry("status",status.name()).containsEntry("answer",answer);
             assertThat(terminal.jobStatus()).isEqualTo(status==ResultStatus.PARTIAL?JobStatus.PARTIAL:JobStatus.SUCCEEDED);assertThat(terminal.eventType()).isEqualTo(status==ResultStatus.PARTIAL?"job.partial":"job.completed");assertThat(terminal.errorCode()).isNull();

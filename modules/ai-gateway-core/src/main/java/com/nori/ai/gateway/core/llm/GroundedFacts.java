@@ -64,8 +64,9 @@ public final class GroundedFacts {
         var ids=new ArrayList<String>();for(int i=1;i<=facts;i++)ids.add("e"+i);
         var identifier=new LinkedHashMap<String,Object>();identifier.put("type","string");if(facts>0)identifier.put("enum",ids);
         var text=Map.of("type","string","minLength",1,"maxLength",1000,"pattern","^[^\\r\\n\\u0085\\u2028\\u2029]+(?![\\s\\S])");
-        var item=Map.of("type","object","properties",Map.of("text",text,"factIds",Map.of("type","array","minItems",1,"maxItems",6,"items",identifier)),"required",List.of("text","factIds"),"additionalProperties",false);
-        var schema=Map.of("type","object","properties",Map.of("sentences",Map.of("type","array","maxItems",facts==0?0:20,"items",item)),"required",List.of("sentences"),"additionalProperties",false);
+        // 근거가 없어도 모델이 직접 답하며, 그때는 인용할 근거 번호가 없습니다.
+        var item=Map.of("type","object","properties",Map.of("text",text,"factIds",Map.of("type","array","minItems",facts==0?0:1,"maxItems",facts==0?0:6,"items",identifier)),"required",List.of("text","factIds"),"additionalProperties",false);
+        var schema=Map.of("type","object","properties",Map.of("sentences",Map.of("type","array","minItems",1,"maxItems",20,"items",item)),"required",List.of("sentences"),"additionalProperties",false);
         return new StructuredOutput(SchemaContracts.JSON.writeValueAsString(schema));
     }
     private static String loadPrompt() {

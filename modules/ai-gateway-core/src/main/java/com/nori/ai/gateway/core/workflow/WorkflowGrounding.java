@@ -74,12 +74,6 @@ public final class WorkflowGrounding {
                         var glossary=inputs.glossary(job);query=glossary.isEmpty()?job.requestInput().maskedQuestion():query+" "+String.join(" ",new TreeMap<>(glossary).values());
                     }
                     var bound=CitedHistoryContext.reference(job);if(bound.isPresent())query=CitedHistoryContext.retrievalQuery(query,bound.get(),history);
-                    var ownCodes=new TreeSet<String>();
-                    for(var unit:source.units())if(unit.location().path("accessScope").asString().equals("AUTHENTICATED_SELF")
-                            &&unit.location().path("actorSubject").asString().equals(job.scope().sub())&&unit.values()!=null)
-                        for(var code:unit.values().path("permissionCodes"))if(code.isString()&&code.asString().matches("[A-Z0-9_]{1,64}"))ownCodes.add(code.asString());
-                    // 검증 주체의 실제 보유 코드로 설명 자료를 찾고 일반 기능 목록을 본인 작업으로 대체하지 않습니다.
-                    if(!ownCodes.isEmpty())query=String.join(" ",ownCodes.stream().limit(16).toList())+" 권한 코드 작업 의미 "+query;
                     var debug=System.getLogger(WorkflowGrounding.class.getName());
                     if(debug.isLoggable(System.Logger.Level.DEBUG))debug.log(System.Logger.Level.DEBUG,
                         "GROUNDING_SEARCH job={0} round={1} querySha={2}",job.jobId(),round,AnswerSnapshot.sha(query));
@@ -129,25 +123,6 @@ public final class WorkflowGrounding {
         }
         var blocks=outcome.blocks().stream().filter(b->!invalidRefs.contains(b.dataRef())).toList();
         var evidence=outcome.evidence().stream().filter(e->!invalidEvidence.contains(e.evidenceId())).toList();
-        var quoted=new ArrayList<EvidenceUnit>();
-        boolean ownPermissions=plan.requirements().stream().anyMatch(value->value.requirement()!=null&&value.requirement().intent().equals("myPermissions"));
-        for(var unit:selected.units()) {
-            if(unit.sourceType().equals("DOCUMENT")&&plan.documents().quoteKeys().contains(unit.location().path("objectKey").asString())
-                    &&unit.location().path("section").asString().endsWith("절차 개요"))
-                unit=unit.withValues(SchemaContracts.JSON.createObjectNode().put("documentGuideExcerpt",true));
-            if(ownPermissions&&unit.sourceType().equals("DOCUMENT")) {
-                // 본인 권한과 별도 문서 요구를 구별하는 기존 서버 key 결속을 작성 시점까지 보존합니다.
-                String objectKey=unit.location().path("objectKey").asString();
-                var owners=plan.requirements().stream().map(EvidenceCoverage::requirement).filter(Objects::nonNull)
-                    .filter(r->r.documents()&&r.documentKeys().contains(objectKey))
-                    .map(EvidenceCoverage.Requirement::intent).distinct().toList();
-                var metadata=unit.values()==null?SchemaContracts.JSON.createObjectNode():(tools.jackson.databind.node.ObjectNode)unit.values().deepCopy();
-                var intents=metadata.putArray("documentRequirementIntents");owners.forEach(intents::add);
-                unit=unit.withValues(metadata);
-            }
-            quoted.add(unit);
-        }
-        selected=new EvidenceSelection.Selected(quoted,EvidenceSelection.json(quoted),selected.truncatedItems());
         var updated=new WorkflowOutcome(stages,blocks,evidence,deps,traces,outcome.toolExecutionRefs(),outcome.rejection(),outcome.coverage());
         if(!plan.requirements().isEmpty())updated=updated.withCoverage(coverage.selected(plan.requirements(),updated,selected));
         if(!plan.requirements().isEmpty())sufficient=sufficient(job,targets,source.businessTargets(),source.codeTargets(),selected.units(),history,updated.coverage());
@@ -171,38 +146,6 @@ public final class WorkflowGrounding {
             if(coverage.sufficient(requirement.request(),subjects,businessTargets,codeTargets,facts,language,settings.coreTermLimit(),inputs.glossary(job)))return true;
         }
         return false;
-    }
-    /** 사실 서술 충분성과 분리한 현재 관측 진단입니다. 선택 전체가 서버 단계에 결속되어야 합니다. */
-    public boolean onlyBoundedObservations(JobContext job,Prepared prepared) {
-        var units=prepared.selected().units();if(units.isEmpty())return false;
-        var reportOwners=new HashSet<String>();var supportOwners=new ArrayList<Set<String>>();
-        for(int i=0;i<units.size();i++) {
-            var unit=units.get(i);int number=i+1;
-            if(unit.observedAt()==null||!job.scope().perm().containsAll(unit.permissions())||!Set.of("SUCCESS","EMPTY","PARTIAL","STALE","CONFLICT").contains(unit.status()))return false;
-            if(unit.location().has("ownerSystem")&&!unit.location().path("ownerSystem").asString().equals(job.scope().boundSystem().name()))return false;
-            var stage=prepared.outcome().stages().stream().filter(value->value.stepId().equals(unit.stepId())&&value.observed()
-                &&value.result().ownerSystem().equals(job.scope().boundSystem())&&value.result().observedAt()!=null
-                &&value.result().observedAt().toString().equals(unit.observedAt())&&value.result().status().name().equals(unit.status())
-                &&Set.of("SUCCESS","EMPTY","PARTIAL","STALE","CONFLICT").contains(value.result().status().name())).findFirst();
-            if(stage.isEmpty())return false;
-            var owners=prepared.outcome().coverage().stream().map(EvidenceCoverage::requirement).filter(Objects::nonNull)
-                .filter(value->!value.documents()&&value.factNumbers().contains(number)
-                    &&(value.stepIds().contains(unit.stepId())||value.intent().equals("incident")&&value.stepIds().contains(unit.location().path("originStep").asString())))
-                .map(EvidenceCoverage.Requirement::id).collect(java.util.stream.Collectors.toSet());
-            if(owners.isEmpty())return false;
-            boolean incident=Set.of("LOG","TRACE","GIT").contains(unit.sourceType())&&com.nori.ai.gateway.core.llm.IncidentReport.bound(unit)
-                &&unit.location().path("ownerSystem").asString().equals(job.scope().boundSystem().name());
-            String tool=unit.location().path("toolId").asString("");var values=unit.values();
-            boolean empty=unit.sourceType().equals("SYSTEM")&&!tool.isEmpty()&&tool.equals(stage.get().result().capabilityId())
-                &&unit.location().path("ref").asString().equals(tool+":result-summary")&&stage.get().count()==0
-                &&values!=null&&values.path("toolId").asString().equals(tool)&&values.path("status").asString().equals(unit.status())
-                &&values.path("count").isIntegralNumber()&&values.path("count").asInt()==0&&values.path("arguments").isObject();
-            boolean support=Set.of("LOG","TRACE","GIT").contains(unit.sourceType())&&unit.location().path("toolId").asString("").isEmpty();
-            if(!incident&&!empty&&!support)return false;
-            if(empty||incident&&unit.sourceType().equals("LOG")&&unit.values().path("incidentRole").asString().equals("PRIMARY"))reportOwners.addAll(owners);
-            else supportOwners.add(owners);
-        }
-        return !reportOwners.isEmpty()&&supportOwners.stream().allMatch(owners->owners.stream().anyMatch(reportOwners::contains));
     }
     private boolean fits(JobContext job,List<EvidenceUnit> units,List<CitedHistoryContext.Pair> available) {
         return fits(job,units,available,List.of());

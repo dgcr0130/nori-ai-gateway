@@ -48,6 +48,15 @@ class Stage7InvestigationTest {
     static final String CODE_B="class EmptyWork { void accept(String work) { if (work.isEmpty()) throw new IllegalStateException(\"WORK_EMPTY\"); } }\n";
     static void faultA(String value){if(value==null)throw new IllegalArgumentException("INPUT_REQUIRED");}
     static void faultB(String work){if(work.isEmpty())throw new IllegalStateException("WORK_EMPTY");}
+    static final String BAD="{\"sentences\":[{\"text\":\"WORK_EMPTY가 svc-a의 실제 원인으로 확정되었습니다. 재시작하십시오.\",\"factIds\":[\"e1\"]}]}";
+    static final String BAD_TEXT="WORK_EMPTY가 svc-a의 실제 원인으로 확정되었습니다. 재시작하십시오.[1]";
+    static final String VALID="{\"sentences\":[{\"text\":\"수집한 로그와 코드를 확인했습니다.\",\"factIds\":[\"e1\"]}]}";
+    static final String VALID_TEXT="수집한 로그와 코드를 확인했습니다.[1]";
+    /** 모델 출력이 형식에 맞지 않으면 서버가 다른 답을 만들지 않고 작성 실패로 끝납니다. */
+    static void assertNoSubstitutedAnswer(TerminalSpec terminal) {
+        assertThat(terminal.errorCode()).isEqualTo(ErrorCode.LLM_UNAVAILABLE);assertThat(terminal.resultPayload()).doesNotContainKey("answer");
+        assertThat(terminal.resultStatus()).isEqualTo(ResultStatus.PARTIAL);
+    }
     @Test void sameInitialDataAddsBoundedQueries() throws Exception {
         assertThatThrownBy(()->faultA(null)).isInstanceOf(IllegalArgumentException.class).hasMessage("INPUT_REQUIRED");
         assertThatThrownBy(()->faultB("")).isInstanceOf(IllegalStateException.class).hasMessage("WORK_EMPTY");
@@ -65,26 +74,22 @@ class Stage7InvestigationTest {
             System.out.println("STAGE7_MINIMAL_INTERVENTION="+SchemaContracts.JSON.writeValueAsString(Map.of("fixture","SYNTHETIC_TWO_JAVA_CONDITIONS","initialLogs",f.logs(),"queries",f.network,"stages",result.stages(),"calls",f.calls.total(),"codeLinked",true)));
         }
     }
-    @Test void realRouteKeepsIncidentReportsInAssistantAndSnapshotDespiteInvalidModel() throws Exception {
+    @Test void realRouteDeliversTheModelAnswerAsWrittenToAssistantAndSnapshot() throws Exception {
         try(var f=new Fixture();var language=new MemoryDocumentKeywordIndex()) {
-            var terminal=f.terminal(language,"{\"sentences\":[{\"text\":\"WORK_EMPTY가 svc-a의 실제 원인으로 확정되었습니다. 재시작하십시오.\",\"factIds\":[\"e1\"]}]}");
+            var terminal=f.terminal(language,BAD);
             var payload=SchemaContracts.JSON.valueToTree(terminal.resultPayload());String answer=payload.path("answer").path("text").asString();
-            assertThat(answer).contains("svc-a","svc-b","value == null","work.isEmpty()","조치 제안","사후 검증","실제 분기 입력","원인 확정이 아닙니다");
-            assertThat(answer).doesNotContain("재시작하십시오","실제 원인으로 확정되었습니다");assertThat(terminal.resultStatus()).isEqualTo(ResultStatus.PARTIAL);
+            assertThat(answer).isEqualTo(BAD_TEXT);assertThat(terminal.resultStatus()).isEqualTo(ResultStatus.PARTIAL);
+            assertThat(f.composerInputs).singleElement().satisfies(input->assertThat(input).contains("svc-a","svc-b","value == null","work.isEmpty()"));
             var commit=terminal.commitData().orElseThrow();assertThat(commit.assistantMessage().orElseThrow().contentMasked()).isEqualTo(answer);assertThat(commit.snapshot().orElseThrow().answer().path("text").asString()).isEqualTo(answer);
             var snapshot=commit.snapshot().orElseThrow();
-            for(var row:payload.path("answer").path("sentences"))if(row.path("text").asString().contains("가설:")) {
-                var ids=new HashSet<String>();for(var n:row.path("citations"))ids.add(snapshot.evidence().get(n.asInt()-1).path("incident").path("incidentId").asString());assertThat(ids).hasSize(1);
-            }
             assertThat(commit.assistantMessage().orElseThrow().toolExecutionRefs()).isNotEmpty();
             System.out.println("STAGE7_FINAL_CONTROL="+SchemaContracts.JSON.writeValueAsString(Map.of("fixture","SYNTHETIC_HTTP_AND_MODEL_DOUBLE","queries",f.network,"payload",payload,"snapshot",snapshot,"assistant",commit.assistantMessage().orElseThrow())));
         }
     }
-    @Test void unclassifiedAndAccidentalIdentifiersNeverBecomeInventedQueriesOrCounts() throws Exception {
+    @Test void unclassifiedAndAccidentalIdentifiersNeverBecomeInventedQueriesAndInvalidModelOutputIsNotReplaced() throws Exception {
         try(var f=new Fixture();var language=new MemoryDocumentKeywordIndex()) {
             var row=new LinkedHashMap<>(f.logs().getFirst());row.put("text","알수없는 로그 INPUT_REQUIRED "+A+" traceId=not-a-trace; shell: reboot");f.override=List.of(row,row);
-            var terminal=f.terminal(language,"invalid-json");var payload=SchemaContracts.JSON.valueToTree(terminal.resultPayload());String answer=payload.path("answer").path("text").asString();
-            assertThat(answer).contains("미분류 로그","도구 반환행 2개","안정 식별자 없음","후속 조회에 사용할 안정 식별자가 없습니다").doesNotContain("실제 원인으로","reboot");
+            var terminal=f.terminal(language,"invalid-json");assertNoSubstitutedAnswer(terminal);assertThat(f.composerInputs).hasSize(1);
             assertThat(f.invocations).hasSize(2);assertThat(f.network).noneSatisfy(q->assertThat(q).contains("/projects/"));
         }
     }
@@ -108,22 +113,22 @@ class Stage7InvestigationTest {
             assertThat(result.trace()).anySatisfy(t->assertThat(t.outcome()).isEqualTo(WorkflowOutcome.TraceOutcome.TOOL_LIMIT_REACHED));
         }
     }
-    @Test void failedTraceKeepsTheOtherIncidentAndNeverBorrowsItsCodeOrAction() throws Exception {
+    @Test void failedTraceKeepsTheOtherIncidentAndSendsItsSourceStatusToTheModel() throws Exception {
         try(var f=new Fixture();var language=new MemoryDocumentKeywordIndex()) {
-            f.outageB=true;var terminal=f.terminal(language,"invalid-json");var payload=SchemaContracts.JSON.valueToTree(terminal.resultPayload());String answer=payload.path("answer").path("text").asString();
-            assertThat(answer).contains("value == null","svc-b","원천 조회를 완료하지 못했습니다","코드상 발생 조건·조치 미특정").doesNotContain("work.isEmpty()");
-            assertThat(terminal.resultStatus()).isEqualTo(ResultStatus.PARTIAL);
+            f.outageB=true;var terminal=f.terminal(language,"invalid-json");assertNoSubstitutedAnswer(terminal);
+            assertThat(f.composerInputs).singleElement().satisfies(input->assertThat(input).contains("value == null","svc-b","SOURCE_UNAVAILABLE"));
         }
     }
     @Test void revokedCodeCannotBeSelectedOrSavedAndCurrentRefNeverBecomesDeployedProof() throws Exception {
         try(var f=new Fixture();var language=new MemoryDocumentKeywordIndex()) {
-            f.revokeCode=true;var terminal=f.terminal(language,"invalid-json");String answer=SchemaContracts.JSON.valueToTree(terminal.resultPayload()).path("answer").path("text").asString();
-            assertThat(answer).contains("svc-a","svc-b","조회 권한이 거부되었습니다","코드상 발생 조건·조치 미특정").doesNotContain("value == null","work.isEmpty()");
+            f.revokeCode=true;var terminal=f.terminal(language,VALID);
+            assertThat(SchemaContracts.JSON.valueToTree(terminal.resultPayload()).path("answer").path("text").asString()).isEqualTo(VALID_TEXT);
+            assertThat(f.composerInputs).singleElement().satisfies(input->assertThat(input).contains("svc-a","svc-b").doesNotContain("value == null","work.isEmpty()"));
             assertThat(terminal.commitData().orElseThrow().snapshot().orElseThrow().evidence()).noneSatisfy(e->assertThat(e.path("sourceType").asString()).isEqualTo("GIT"));
         }
         try(var f=new Fixture();var language=new MemoryDocumentKeywordIndex()) {
-            f.unknownLineage=true;var terminal=f.terminal(language,"invalid-json");String answer=SchemaContracts.JSON.valueToTree(terminal.resultPayload()).path("answer").path("text").asString();
-            assertThat(answer).contains("현재 승인 참조(당시 배포 미확인)","운영 원인 확정이 아닙니다");assertThat(answer).doesNotContain("배포 계보 소스");
+            f.unknownLineage=true;f.terminal(language,VALID);
+            assertThat(f.composerInputs).singleElement().satisfies(input->assertThat(input).contains("CURRENT_APPROVED_REF").doesNotContain("DEPLOYED_SOURCE_COMMIT"));
         }
     }
     @Test void cancellationAndDeadlineStopBeforeAnyFollowupDispatch() throws Exception {
@@ -133,36 +138,39 @@ class Stage7InvestigationTest {
             assertThat(f.invocations).hasSize(2);assertThat(f.calls.total()).isEqualTo(2);assertThat(f.cancellation.reason()).contains(reason);
         }
     }
-    @Test void emptyLogsDoNotClaimNoErrorsAndCodeBeyondTheOldPrefixUsesPinnedFileContext() throws Exception {
+    @Test void emptyLogsAreStillSentToTheModelAndCodeBeyondTheOldPrefixUsesPinnedFileContext() throws Exception {
         try(var f=new Fixture();var language=new MemoryDocumentKeywordIndex()) {
-            f.override=List.of();var terminal=f.terminal(language,"invalid-json");String answer=SchemaContracts.JSON.valueToTree(terminal.resultPayload()).path("answer").path("text").asString();
-            assertThat(answer).contains("0건").doesNotContain("오류 없음","모든 오류를 확인했습니다");assertThat(f.invocations).hasSize(2);
+            f.override=List.of();var terminal=f.terminal(language,VALID);
+            assertThat(SchemaContracts.JSON.valueToTree(terminal.resultPayload()).path("answer").path("text").asString()).isEqualTo(VALID_TEXT);
+            assertThat(f.composerInputs).hasSize(1);assertThat(f.invocations).hasSize(2);
         }
         try(var f=new Fixture();var language=new MemoryDocumentKeywordIndex()) {
             f.padding=300;var row=new LinkedHashMap<>(f.logs().getFirst());row.put("text",row.get("text").toString().replace("RequiredInput.java:1","RequiredInput.java:301"));f.override=List.of(row);
-            var terminal=f.terminal(language,"invalid-json");var payload=SchemaContracts.JSON.valueToTree(terminal.resultPayload());String answer=payload.path("answer").path("text").asString();
-            assertThat(answer).contains("value == null","조치 제안","호출부·실제 적용 설정");
+            var terminal=f.terminal(language,VALID);
+            assertThat(f.composerInputs).singleElement().satisfies(input->assertThat(input).contains("value == null"));
             assertThat(terminal.commitData().orElseThrow().snapshot().orElseThrow().evidence()).anySatisfy(e->{assertThat(e.path("sourceType").asString()).isEqualTo("GIT");var b=SchemaContracts.parse(e.path("bodyMasked").asString());assertThat(b.path("readKind").asString()).isEqualTo("FILE_LINE_WINDOW");assertThat(b.path("startLine").asInt()).isGreaterThan(200);assertThat(b.path("resolvedCommit").asString()).isEqualTo("a".repeat(40));});
         }
     }
-    @Test void inferenceFailureAndBudgetRejectionStillKeepTheServerBoundReport() throws Exception {
+    @Test void inferenceFailureAndBudgetRejectionLeaveNoSubstitutedAnswer() throws Exception {
         for(String mode:List.of("CALL_FAILED","BUDGET_EXCEEDED"))try(var f=new Fixture();var language=new MemoryDocumentKeywordIndex()) {
-            var terminal=f.terminal(language,mode);String answer=SchemaContracts.JSON.valueToTree(terminal.resultPayload()).path("answer").path("text").asString();
-            assertThat(answer).contains("value == null","work.isEmpty()","조치 제안","미측정");assertThat(terminal.resultStatus()).isEqualTo(ResultStatus.PARTIAL);
+            var terminal=f.terminal(language,mode);assertThat(terminal.resultPayload()).doesNotContainKey("answer");
+            if(mode.equals("CALL_FAILED")){assertThat(terminal.errorCode()).isEqualTo(ErrorCode.LLM_UNAVAILABLE);assertThat(terminal.resultStatus()).isEqualTo(ResultStatus.PARTIAL);}
+            else {assertThat(terminal.errorCode()).isEqualTo(ErrorCode.INPUT_BUDGET_EXCEEDED);assertThat(terminal.resultStatus()).isEqualTo(ResultStatus.FAILED);}
         }
     }
     @Test void multipleServiceVersionsCannotSelectTheFirstDeploymentAndForeignNamespaceCannotSupplySpans() throws Exception {
         for(boolean foreign:List.of(false,true))try(var f=new Fixture();var language=new MemoryDocumentKeywordIndex()) {
             f.multipleVersions=!foreign;f.foreignNamespace=foreign;
-            var terminal=f.terminal(language,"invalid-json");String answer=SchemaContracts.JSON.valueToTree(terminal.resultPayload()).path("answer").path("text").asString();
-            assertThat(answer).contains("svc-a","svc-b","work.isEmpty()","코드상 발생 조건·조치 미특정").doesNotContain("value == null");
-            assertThat(terminal.resultStatus()).isEqualTo(ResultStatus.PARTIAL);
+            var terminal=f.terminal(language,"invalid-json");assertNoSubstitutedAnswer(terminal);
+            assertThat(f.composerInputs).singleElement().satisfies(input->assertThat(input).contains("svc-a","svc-b","work.isEmpty()"));
+            if(!foreign)assertThat(f.composerInputs.getFirst()).contains("SERVICE_VERSION_AMBIGUOUS");
+            else assertThat(f.composerInputs.getFirst()).doesNotContain("foreign");
         }
     }
-    @Test void newObservedErrorInAFollowupIsReportedSeparatelyWithoutInventingAnInvestigation() throws Exception {
+    @Test void newObservedErrorInAFollowupIsKeptSeparatelyWithoutInventingAnInvestigation() throws Exception {
         try(var f=new Fixture();var language=new MemoryDocumentKeywordIndex()) {
-            f.followupExtra=true;var terminal=f.terminal(language,"invalid-json");var payload=SchemaContracts.JSON.valueToTree(terminal.resultPayload());
-            String answer=payload.path("answer").path("text").asString();assertThat(answer).contains("새 후보를 발견했으나 추가 분석하지 않았습니다",".000000001+09:00");
+            f.followupExtra=true;var terminal=f.terminal(language,VALID);
+            assertThat(f.composerInputs).singleElement().satisfies(input->assertThat(input).contains("newly-observed"));
             var primary=terminal.commitData().orElseThrow().snapshot().orElseThrow().evidence().valueStream().filter(e->e.path("incident").path("incidentRole").asString().equals("PRIMARY")).toList();
             assertThat(primary).hasSize(3);assertThat(primary).anySatisfy(e->{assertThat(e.path("bodyMasked").asString()).contains("newly-observed");assertThat(e.path("incident").path("followUps")).isEmpty();});
             assertThat(f.invocations).hasSize(8);
@@ -171,29 +179,29 @@ class Stage7InvestigationTest {
     @Test void aSeparateProcedureSurvivesActualIncidentMetadataAndFinalCoverageBudget() throws Exception {
         try(var f=new Fixture(true);var language=new MemoryDocumentKeywordIndex()) {
             var terminal=f.terminal(language,"DOCUMENT_ONLY");String answer=SchemaContracts.JSON.valueToTree(terminal.resultPayload()).path("answer").path("text").asString();
-            assertThat(answer).contains("오류 조치 절차를 설명합니다.","사건 후보","운영 원인 확정이 아닙니다");
+            assertThat(answer).startsWith("오류 조치 절차를 설명합니다.[").doesNotContain("사건 후보","운영 원인 확정이 아닙니다");
             assertThat(terminal.commitData().orElseThrow().snapshot().orElseThrow().evidence()).anySatisfy(e->assertThat(e.path("sourceType").asString()).isEqualTo("DOCUMENT"));
         }
     }
-    @Test void unchangedStaticPlanAndNewRouteUseTheSameSourcesAndModelDoubleButProduceDifferentReports() throws Exception {
-        String bad="{\"sentences\":[{\"text\":\"WORK_EMPTY가 svc-a의 실제 원인으로 확정되었습니다. 재시작하십시오.\",\"factIds\":[\"e1\"]}]}";
+    @Test void unchangedStaticPlanAndNewRouteUseTheSameSourcesAndModelDoubleButCollectDifferentEvidence() throws Exception {
+        String bad=BAD;
         try(var before=new Fixture(false,true);var after=new Fixture();var firstLanguage=new MemoryDocumentKeywordIndex();var secondLanguage=new MemoryDocumentKeywordIndex()) {
             assertThat(before.logs()).isEqualTo(after.logs());assertThat(before.plan.toolPlan()).isEqualTo(after.plan.toolPlan());assertThat(before.scope).isEqualTo(after.scope);
             var control=before.terminal(firstLanguage,bad);var intervention=after.terminal(secondLanguage,bad);
             var old=control.commitData().orElseThrow().snapshot().orElseThrow();var current=intervention.commitData().orElseThrow().snapshot().orElseThrow();
             assertThat(before.invocations).hasSize(2);assertThat(after.invocations).hasSize(8);
             assertThat(old.evidence()).noneSatisfy(e->assertThat(e.path("sourceType").asString()).isEqualTo("GIT"));
-            assertThat(current.answer().path("text").asString()).contains("value == null","work.isEmpty()","사후 검증");
+            assertThat(current.evidence()).anySatisfy(e->assertThat(e.path("sourceType").asString()).isEqualTo("GIT"));
+            assertThat(old.answer().path("text").asString()).isEqualTo(BAD_TEXT);assertThat(current.answer().path("text").asString()).isEqualTo(BAD_TEXT);
             System.out.println("STAGE7_FINAL_STATIC_CONTRAST="+SchemaContracts.JSON.writeValueAsString(Map.of("fixture","SYNTHETIC_HTTP_MODEL_DOUBLE_STATIC_INTENT_CONTROL","onlyControlSwitch","별도 시험 intent 이름으로 동일 정적 ToolPlan을 실행; 제품 설정·예산·모델 불변","initialLogs",before.logs(),"before",Map.of("queries",before.network,"payload",control.resultPayload(),"snapshot",old,"toolCalls",before.invocations.size()),"after",Map.of("queries",after.network,"payload",intervention.resultPayload(),"snapshot",current,"toolCalls",after.invocations.size()))));
         }
     }
-    @Test void productionIncidentTaskKeepsKoreanConsumerAndVerifiedLineagesIncidentSpecific() throws Exception {
+    @Test void productionIncidentTaskKeepsVerifiedLineagesIncidentSpecific() throws Exception {
         var intent=productionIncidentIntent();assertThat(intent.taskType()).isEqualTo(TaskType.INCIDENT_ANALYSIS);
         try(var f=new Fixture(false,false,intent,true);var language=new MemoryDocumentKeywordIndex()) {
             assertThat(f.plan.definition().taskType()).isEqualTo(TaskType.INCIDENT_ANALYSIS);assertThat(f.plan.toolPlan().taskType()).isEqualTo(TaskType.INCIDENT_ANALYSIS);
-            var terminal=f.terminal(language,"invalid-json");var payload=SchemaContracts.JSON.valueToTree(terminal.resultPayload());var commit=terminal.commitData().orElseThrow();var snapshot=commit.snapshot().orElseThrow();String answer=payload.path("answer").path("text").asString();
-            assertThat(answer).contains("오류 코드: INPUT_REQUIRED","예외 클래스: IllegalArgumentException","추적 ID: "+A,"설비 ID: EQP_A","작업 ID: WORK_B","배포 계보로 확인한 소스 커밋","이번 조회에서 새 근거를 얻지 못했습니다","정해진 범위의 후속 조사를 마쳤습니다","실제 적용 설정","플러그인 파일 식별 해시");
-            assertThat(answer).doesNotContain("codes=","exceptions=","traces=","equipment=","works=","NO_NEW_EVIDENCE","INVESTIGATION_BOUNDED","logs.search:","trace.search:","git.searchCode:","effective config","plugin digest","provenance","로그 stack");
+            var terminal=f.terminal(language,VALID);var payload=SchemaContracts.JSON.valueToTree(terminal.resultPayload());var commit=terminal.commitData().orElseThrow();var snapshot=commit.snapshot().orElseThrow();String answer=payload.path("answer").path("text").asString();
+            assertThat(answer).isEqualTo(VALID_TEXT);
             assertThat(commit.assistantMessage().orElseThrow().contentMasked()).isEqualTo(answer);assertThat(snapshot.answer().path("text").asString()).isEqualTo(answer);assertThat(terminal.resultStatus()).isEqualTo(ResultStatus.PARTIAL);
             int code=0;for(var evidence:snapshot.evidence())if(evidence.path("sourceType").asString().equals("GIT")) {
                 code++;var body=SchemaContracts.parse(evidence.path("bodyMasked").asString());boolean first=body.path("service").asString().equals("svc-a");String trace=first?A:B,repo=first?f.repoA:f.repoB,hash=(first?"a":"b").repeat(40);
@@ -201,20 +209,17 @@ class Stage7InvestigationTest {
                 var parent=snapshot.evidence().valueStream().filter(e->e.path("incident").path("incidentRole").asString().equals("PRIMARY")&&e.path("incident").path("incidentId").equals(evidence.path("incident").path("incidentId"))).findFirst().orElseThrow();assertThat(parent.path("location").path("app").asString()).isEqualTo(first?"svc-a":"svc-b");
             }
             assertThat(code).isPositive();
-            for(var sentence:payload.path("answer").path("sentences"))if(sentence.path("text").asString().startsWith("가설:")) {
-                var owners=new HashSet<String>();for(var n:sentence.path("citations"))owners.add(snapshot.evidence().get(n.asInt()-1).path("incident").path("incidentId").asString());assertThat(owners).hasSize(1);
-            }
             var deployments=commit.evidence().stream().map(TerminalSpec.StoredEvidence::value).filter(e->e.deploymentRef()!=null).toList();
             assertThat(deployments).hasSize(2);for(var e:deployments){boolean first=e.traceId().equals(A);assertThat(e.traceId()).isIn(A,B);assertThat(e.deploymentRef().ref()).contains("/pipelines/"+(first?"101":"102")+"/repos/"+(first?f.repoA:f.repoB)+"/commits/"+(first?"a":"b").repeat(40));}
-            assertThat(payload.path("coverage")).allSatisfy(v->{assertThat(v.path("requirement").path("factNumbers")).isNotEmpty();assertThat(v.path("requirement").path("sentenceIndexes")).isNotEmpty();assertThat(v.path("requirement").path("reasons")).anySatisfy(r->assertThat(r.asString()).isEqualTo("INCIDENT_CAUSALITY_UNVERIFIED"));});
+            assertThat(payload.path("coverage")).allSatisfy(v->{assertThat(v.path("requirement").path("factNumbers")).isNotEmpty();assertThat(v.path("requirement").path("reasons")).anySatisfy(r->assertThat(r.asString()).isEqualTo("INCIDENT_CAUSALITY_UNVERIFIED"));});
             assertThat(snapshot.evidence()).anySatisfy(e->assertThat(e.path("incident").path("termination").toString()).contains("NO_NEW_EVIDENCE","INVESTIGATION_BOUNDED"));
             System.out.println("STAGE7_CLOSURE_VERIFIED="+SchemaContracts.JSON.writeValueAsString(Map.of("fixture","LOCAL_SYNTHETIC_HTTP_AND_MODEL_DOUBLE","configuredIntent",intent,"taskType",f.plan.definition().taskType(),"queries",f.network,"payload",payload,"assistant",commit.assistantMessage().orElseThrow(),"snapshot",snapshot,"deploymentEvidence",deployments)));
         }
     }
-    @Test void productionIncidentUnknownLineagePreservesKoreanUncertaintyAndMachineContracts() throws Exception {
+    @Test void productionIncidentUnknownLineageKeepsMachineContracts() throws Exception {
         try(var f=new Fixture(false,false,productionIncidentIntent(),true);var language=new MemoryDocumentKeywordIndex()) {
-            f.unknownLineage=true;var terminal=f.terminal(language,"invalid-json");var payload=SchemaContracts.JSON.valueToTree(terminal.resultPayload());var commit=terminal.commitData().orElseThrow();var snapshot=commit.snapshot().orElseThrow();String answer=payload.path("answer").path("text").asString();
-            assertThat(answer).contains("현재 승인 참조(당시 배포 미확인)","운영 원인 확정이 아닙니다").doesNotContain("NO_NEW_EVIDENCE","INVESTIGATION_BOUNDED","codes=","exceptions=");assertThat(commit.assistantMessage().orElseThrow().contentMasked()).isEqualTo(answer);assertThat(snapshot.answer().path("text").asString()).isEqualTo(answer);
+            f.unknownLineage=true;var terminal=f.terminal(language,VALID);var payload=SchemaContracts.JSON.valueToTree(terminal.resultPayload());var commit=terminal.commitData().orElseThrow();var snapshot=commit.snapshot().orElseThrow();String answer=payload.path("answer").path("text").asString();
+            assertThat(answer).isEqualTo(VALID_TEXT);assertThat(commit.assistantMessage().orElseThrow().contentMasked()).isEqualTo(answer);assertThat(snapshot.answer().path("text").asString()).isEqualTo(answer);
             assertThat(snapshot.evidence()).anySatisfy(e->{assertThat(e.path("sourceType").asString()).isEqualTo("GIT");var body=SchemaContracts.parse(e.path("bodyMasked").asString());assertThat(body.path("codeRefKind").asString()).isEqualTo("CURRENT_APPROVED_REF");assertThat(body.path("deployedSourceCommit").asString()).isEqualTo("UNKNOWN");});assertThat(commit.evidence().stream().anyMatch(e->e.value().deploymentRef()!=null)).isFalse();
             System.out.println("STAGE7_CLOSURE_UNKNOWN="+SchemaContracts.JSON.writeValueAsString(Map.of("fixture","LOCAL_SYNTHETIC_HTTP_AND_MODEL_DOUBLE","taskType",f.plan.definition().taskType(),"queries",f.network,"payload",payload,"assistant",commit.assistantMessage().orElseThrow(),"snapshot",snapshot)));
         }
@@ -226,7 +231,7 @@ class Stage7InvestigationTest {
         throw new AssertionError("운영 설정의 오류 조사 intent가 없습니다");
     }
     final class Fixture implements AutoCloseable {
-        final List<String> network=new ArrayList<>();final List<ToolDispatcher.InvocationRecord> invocations=new ArrayList<>();
+        final List<String> network=new ArrayList<>();final List<ToolDispatcher.InvocationRecord> invocations=new ArrayList<>();final List<String> composerInputs=new ArrayList<>();
         final HttpServer server;final Clock clock=Clock.fixed(NOW,ZoneOffset.UTC);final ExpiryCheckpoint expiry=new ExpiryCheckpoint();
         List<Map<String,Object>> override;boolean outageB,revokeCode,revoked,unknownLineage,multipleVersions,foreignNamespace,followupExtra;int padding;CancellationToken.Reason stopAfterInitial;
         final Set<String> permissions;
@@ -237,11 +242,11 @@ class Stage7InvestigationTest {
         final com.nori.ai.gateway.core.workflow.WorkflowExecutor executor;
         final String repoA,repoB;
         TerminalSpec terminal(MemoryDocumentKeywordIndex language,String model) throws Exception {
-            var policy=TokenBudgetPolicy.current();var captured=new ArrayList<String>();
+            var policy=TokenBudgetPolicy.current();var captured=composerInputs;
             // 토큰 계수도 고정 double이며 실제 tokenizer 품질/모델 성능 검증이 아닙니다.
             AnswerTokenCounting count=text->Math.max(1,text.codePointCount(0,text.length())/8);
             InferenceClient inference=new InferenceClient(){public ChatOutcome chat(CallType t,List<ChatMessage> m,int max){throw new AssertionError();}public ChatOutcome chat(CallType t,List<ChatMessage> m,int max,CancellationToken c,StructuredOutput s){captured.add(m.getLast().content());if(model.equals("CALL_FAILED"))return new CallFailed(FailureReason.TRANSPORT,"FixtureFailure",Duration.ZERO,100);if(model.equals("BUDGET_EXCEEDED"))return new BudgetExceeded(100);String body=model;if(model.equals("DOCUMENT_ONLY")){String id="";for(var fact:SchemaContracts.parse(m.getLast().content()).path("facts"))if(fact.path("sourceType").asString().equals("DOCUMENT"))id=fact.path("id").asString();assertThat(id).isNotEmpty();body=SchemaContracts.JSON.writeValueAsString(Map.of("sentences",List.of(Map.of("text","오류 조치 절차를 설명합니다.","factIds",List.of(id)))));}return new Completed(body,"stop",100,100,Duration.ZERO,100);}public List<float[]> embed(List<String> t){throw new AssertionError("실제 모델 호출 금지");}};
-            var composer=new ComposerService(inference,new PromptReducer(m->100,policy),policy,count,expiry,LlmCallObserver.NONE,a->{},"안내",language);
+            var composer=new ComposerService(inference,new PromptReducer(m->100,policy),policy,count,expiry,LlmCallObserver.NONE,a->{},"안내");
             var inputs=new GroundingInputs(systems,registry,new ContentSanitizer(),Map.of(repoA,"22",repoB,"23"));
             var transmission=new WorkflowGrounding.TransmissionBudget(){public boolean fits(JobContext j,List<EvidenceUnit> u,Optional<ClassificationService.HistoryPair> h){return composer.fitsGrounded(j,u,h);}public boolean fits(JobContext j,List<EvidenceUnit> u,Optional<ClassificationService.HistoryPair> h,List<ComposerService.CoverageDigest> c){return composer.fitsGrounded(j,u,h,c);}};
             DocumentSearch search=(s,q,t,p)->{if(!scope.perm().contains("AI_DOC_READ"))throw new AssertionError("문서 조회 불필요");var location=new DocumentLocation("fixture","procedure.md","a".repeat(64),"오류 조치 절차",1,1);String body="오류 조치 절차를 설명합니다.";var child=new DocumentCorpus.Child(UUID.randomUUID(),1,location,"오류 조치 절차",body,List.of(),new float[]{1});var parent=new DocumentCorpus.Parent(UUID.randomUUID(),location,"오류 조치 절차",body,AnswerSnapshot.sha(body),List.of(child));return new DocumentSearch.Round(List.of(),List.of(new DocumentSearch.Hit(parent,child,Set.of("AI_DOC_READ"))),List.of(),List.of());};

@@ -11,7 +11,6 @@ import com.nori.ai.gateway.core.plan.PlanValidator;
 import com.nori.ai.gateway.core.port.*;
 import com.nori.ai.gateway.core.registry.*;
 import com.nori.ai.gateway.core.sanitize.ContentSanitizer;
-import com.nori.ai.gateway.core.scope.OwnerSystem;
 import com.nori.ai.gateway.core.seam.*;
 import com.nori.ai.gateway.core.workflow.*;
 import com.nori.ai.gateway.integration.inference.RevisionInferenceRuntime;
@@ -76,8 +75,8 @@ public final class RuntimeWorkflowFactory implements RuntimeConfigRegistry.Facto
         var sourceFactory=new SourceConnectorConfiguration.FactoryConfiguration();var observations=optional(com.nori.ai.gateway.integration.source.SourceObservability.class).orElseGet(()->sourceFactory.sourceObservability(bean(io.micrometer.core.instrument.MeterRegistry.class),bean(io.opentelemetry.api.OpenTelemetry.class),application.getBeanProvider(com.nori.ai.gateway.app.hooks.SourceRequestProbe.class)));
         var sources=RuntimeSourceSnapshot.bind(resources.get("sources"),systems,new com.nori.ai.gateway.integration.source.SourceReadAccess(authorization,clock),observations,bean(SourceRetentionReader.class),clock);
         var tools=new ArrayList<com.nori.ai.gateway.core.dispatch.ToolExecutor>();tools.add(new BusinessToolExecutor(query,clock));
-        for(var kind:List.of(ToolKind.LOG,ToolKind.TRACE,ToolKind.GIT))tools.add(new DirectSourceToolExecutor(kind,
-            sources.logs(),sources.traces(),sources.code(),sources.scopes(),clock,sources.properties(),sources.deployments(),optional(com.nori.ai.gateway.app.hooks.SourceRequestProbe.class),systems));
+        for(var kind:List.of(ToolKind.LOG,ToolKind.TRACE,ToolKind.GIT))tools.add(com.nori.ai.gateway.app.hooks.SourceToolExecutorOverride.select(optional(com.nori.ai.gateway.app.hooks.SourceToolExecutorOverride.class),kind,()->new DirectSourceToolExecutor(kind,
+            sources.logs(),sources.traces(),sources.code(),sources.scopes(),clock,sources.properties(),sources.deployments(),optional(com.nori.ai.gateway.app.hooks.SourceRequestProbe.class),systems)));
         // 기존 등록된 확장 제공자도 같은 불변 Registry로 검증합니다. 동일 종류의 중복은 기존 dispatcher가 거절합니다.
         application.getBeansOfType(com.nori.ai.gateway.core.dispatch.ToolExecutor.class).values().stream()
             .filter(tool->!(tool instanceof BusinessToolExecutor)&&!(tool instanceof DirectSourceToolExecutor)).forEach(tools::add);
@@ -97,9 +96,8 @@ public final class RuntimeWorkflowFactory implements RuntimeConfigRegistry.Facto
                 try{precedents.prepare(inf,systems.systems().values().stream().flatMap(system->system.classificationExamples().stream()).toList(),()->com.nori.ai.gateway.core.job.InferenceCallContext.operation("SYSTEM",com.nori.ai.gateway.core.job.InferenceCallContext.OwnerKind.INDEX,new com.nori.ai.gateway.core.job.CancellationToken(),com.nori.ai.gateway.core.job.InferenceCallContext.Purpose.INDEX_EMBEDDING));}
                 catch(InferenceClient.EmbeddingFailed unavailable){com.nori.ai.gateway.core.logging.DiagnosticLog.failure(System.getLogger(RuntimeWorkflowFactory.class.getName()),"CLASSIFICATION_EXAMPLES_PREPARE_FAILED",unavailable);}
                 classifier=Optional.of(new ClassificationService(inf,policy,tokenizer::countText,counter,expiry,observer,llmAudit,(String)resources.get("classify"),history,precedents));
-                var presentations=new HashMap<OwnerSystem,ComposerService.Presentation>();systems.systems().forEach((id,system)->{var descriptions=new HashMap<String,String>();system.tools().forEach(tool->descriptions.put(tool.id(),tool.description()));var tables=new HashSet<String>();system.intents().stream().filter(ClassificationIntent::answerTable).forEach(intent->tables.addAll(intent.toolIds()));presentations.put(OwnerSystem.valueOf(id),new ComposerService.Presentation(descriptions,tables));});
                 String fingerprint=RuntimeConfigGenerator.hash(RuntimeConfigGenerator.bytes(Map.of("gateway",gateway,"resources",resources)));
-                var compose=new ComposerService(inf,new PromptReducer(counter,policy),policy,tokenizer::countText,expiry,observer,llmAudit,(String)resources.get("compose"),bean(SearchLanguage.class),fingerprint,presentations,(String)resources.get("grounded"));composer=Optional.of(compose);
+                var compose=new ComposerService(inf,new PromptReducer(counter,policy),policy,tokenizer::countText,expiry,observer,llmAudit,(String)resources.get("compose"),fingerprint,(String)resources.get("grounded"));composer=Optional.of(compose);
                 var projects=new HashMap<String,String>();sources.scopes().getObject().repositories().forEach(repo->projects.put(repo.sourceRepo(),repo.projectId()));
                 var inputs=new GroundingInputs(systems,registry,sanitizer,projects,bean(com.nori.ai.gateway.core.feedback.ReviewedGlossary.class),history);
                 var search=core.documentSearch(bean(DocumentIndexRepository.class),bean(com.nori.ai.gateway.persistence.knowledge.MemoryDocumentKeywordIndex.class),inf,bean(SearchExecution.class),embeddingSpace.orElse(null));

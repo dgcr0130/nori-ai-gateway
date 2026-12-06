@@ -6,6 +6,7 @@ import com.nori.ai.gateway.eval.ci.CiEvidence;
 import com.nori.ai.gateway.eval.f3.EmbeddingProfile;
 import com.nori.ai.gateway.eval.io.Json;
 import com.nori.ai.gateway.eval.answer.AnswerEvaluate;
+import com.nori.ai.gateway.eval.answer.AnswerValueCheck;
 import com.nori.ai.gateway.eval.report.*;
 import java.io.PrintStream;
 import java.nio.file.*;
@@ -39,6 +40,7 @@ public final class EvalCli {
                 int exit=new AnswerEvaluate(answerInputs).execute(args,root,env,out);
                 if(exit!=0)throw new EvalException(exit,"정답률 기준을 충족하지 못했습니다");
             }
+            case "answer-value-check" -> new AnswerValueCheck().execute(args,root,out);
             case "leaf-extract" -> {
                 args.only("--otr-dir", "--task", "--module", "--out", "--current-fingerprint", "--require-executed", "--catalog", "--runtime-classpath-file");
                 Path runtimeClasspathFile = args.optional("--runtime-classpath-file") == null ? null : path(args.required("--runtime-classpath-file"));

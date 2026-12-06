@@ -34,7 +34,7 @@ class HybridSearchIT extends LlmStubSupport {
     }
     @Test void normalEmptyCorpusSearchesTwiceAndNeverCallsComposer()throws Exception {
         var job=admitScripted("hybrid-empty","설비 상태 T3",Map.of(),List.of(classify(classification("KNOWLEDGE_QUERY")),compose("사용되면 안 되는 답변")),Optional.empty(),null);
-        assertThat(terminal(job)).isEqualTo("SUCCEEDED");assertThat(result(job.jobId())).containsEntry("status","EMPTY");assertThat(payload(job.jobId()).path("answer").path("kind").asString()).isEqualTo("NO_EVIDENCE");assertThat(payload(job.jobId()).path("answer").path("text").asString()).isEqualTo("근거 없음");assertThat(payload(job.jobId()).path("toolSummary")).hasSize(2);assertThat(scripts().scriptedCalls(job.jobId(),CallType.CLASSIFY)).isOne();assertThat(scripts().scriptedCalls(job.jobId(),CallType.COMPOSER)).isZero();
+        assertThat(terminal(job)).isEqualTo("SUCCEEDED");assertThat(result(job.jobId())).containsEntry("status","EMPTY");assertThat(payload(job.jobId()).has("answer")).isFalse();assertThat(payload(job.jobId()).path("toolSummary")).hasSize(2);assertThat(scripts().scriptedCalls(job.jobId(),CallType.CLASSIFY)).isOne();assertThat(scripts().scriptedCalls(job.jobId(),CallType.COMPOSER)).isZero();
     }
     @Test void questionEmbeddingHttpFailureKeepsSourceUnavailableAndIsNotRetriedAsZeroHits()throws Exception {
         seed();stub.respond(request->request.path().equals("/v1/embeddings")?new OllamaEndpointStub.Json(503,"{\"error\":{\"message\":\"private-source-error\"}}"):OllamaEndpointStub.healthy(request));

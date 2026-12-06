@@ -122,7 +122,8 @@ class LlmStubWorkflowIT extends LlmStubSupport {
         assertThat(scripts().observedCalls(job.jobId(), CallType.COMPOSER)).isZero();
         assertThat(scripts().scriptedCalls(job.jobId(), CallType.COMPOSER)).isZero();
         var value = payload(job.jobId());
-        assertThat(value.path("answer").path("kind").asString()).isEqualTo("NO_EVIDENCE");
+        // 모든 원천 단위가 예산을 넘어 작성기에 보낼 근거가 0건이면 모델을 부르지 않고 답변을 만들지 않습니다.
+        assertThat(value.has("answer")).isFalse();
         assertThat(value.path("missingFields").toString()).contains("truncatedItems");
         assertThat(value.toString()).doesNotContain("FALLBACKMARK");
         assertThat(value.path("blocks")).isNotEmpty();

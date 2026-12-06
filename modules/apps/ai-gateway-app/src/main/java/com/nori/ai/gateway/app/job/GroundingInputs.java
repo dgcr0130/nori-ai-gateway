@@ -69,9 +69,6 @@ public final class GroundingInputs implements WorkflowGrounding.Inputs {
                     if(step==null)throw invalid();
                     local.add(resultSummary(stage,manifest,step));
                 }
-                // 소유 시스템의 명시 RPC 의미는 app에 두고 core에는 검증할 소유자·계약만 전달합니다.
-                var modelQuery=job.scope().boundSystem().equals(com.nori.ai.gateway.core.scope.OwnerSystem.TC)&&manifest.capabilityId().equals("tc.model.read")
-                    ?com.nori.ai.gateway.core.llm.ModelQueryBinding.derive(job,step,stage,rows,manifest.capabilityId(),manifest.ownerSystem()):Optional.<JsonNode>empty();
                 for(var row:rows) {
                     if(manifest.toolKind()==ToolKind.TRACE) {
                         String trace=string(row,"traceId",false);if(!row.path("spans").isArray())throw invalid();
@@ -117,11 +114,6 @@ public final class GroundingInputs implements WorkflowGrounding.Inputs {
                         if(!row.path("values").isObject())throw invalid();
                         String target=step==null||step.arguments()==null?"":step.arguments().path("eqp").asString("");
                         if(!target.isEmpty()&&row.path("values").has("eqpId")&&!row.path("values").path("eqpId").asString("").equals(target))throw invalid();
-                        if(!target.isEmpty()&&step.resources().size()==1&&step.resources().getFirst().type().equals("EQP")
-                                &&step.resources().getFirst().ref().equals(target)&&row.path("values").path("eqpId").asString("").equals(target)
-                                &&(location.path("ref").asString().equals(target)||location.path("ref").asString().startsWith(target+":")))
-                            location.put("boundSubject",target).put("boundSubjectKind","EQP");
-                        modelQuery.ifPresent(binding->location.set("modelQuery",binding));
                         if(manifest.authenticatedSelfRead()) {
                             if(step==null||!step.resources().isEmpty()||!step.arguments().isEmpty()
                                     ||!(location.path("ref").asString().equals("actor:"+job.scope().sub())||location.path("ref").asString().startsWith("actor:"+job.scope().sub()+":permission:"))

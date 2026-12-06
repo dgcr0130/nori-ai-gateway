@@ -17,15 +17,15 @@ import java.util.*;
 import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.*;
 
-/** 새 추론 없이 현재 권한 생산 원문과 실제 편집 문서를 같은 작성 소비자에 전달합니다. */
+/** 새 추론 없이 현재 권한 생산 원문과 실제 편집 문서를 같은 작성 소비자에 전달하고, 모델 문장을 그대로 전달하는지 확인합니다. */
 class Stage5MixedPermissionConsumerTest {
     private final Path root=Path.of(System.getProperty("aigw.rootDir","../../..")).toAbsolutePath().normalize();
     private static final String EDIT_KEY="00.rag/user/model-details-and-flow-editing.md";
     private static final String PERMISSION_KEY="00.rag/user/permission-code-reference.md";
     private static final String QUESTION="현재 내가 가진 권한과 모델 편집 방법을 알려줘";
     private static final String BAD="현재 본인은 MODEL_READ 권한을 보유합니다.";
-    @Test void separateEditingRequirementKeepsItsCheckedOriginalSentence() throws Exception { compare(false); }
-    @Test void generalPermissionDocumentCannotCreateAHeldPermission() throws Exception { compare(true); }
+    @Test void editingSentenceIsDeliveredAsTheModelWroteIt() throws Exception { compare(false); }
+    @Test void everyModelSentenceIsDeliveredWithoutServerRewriting() throws Exception { compare(true); }
 
     private void compare(boolean poisoned) throws Exception {
         var scope=Stage5DocumentIntegrationTest.scope(Set.of("EQP_READ","AI_DOC_READ"));
@@ -68,28 +68,22 @@ class Stage5MixedPermissionConsumerTest {
             rows.addObject().put("text",sentence).putArray("factIds").add("e"+edit);
             if(poisoned)rows.addObject().put("text",BAD).putArray("factIds").add("e"+permissions);
             String content=raw.toString();
-            var checked=new FactCheck(text->List.of()).check(content,units,List.of());
-            assertThat(checked.sentences()).hasSize(poisoned?2:1);
             var client=new InferenceClient() {
                 public ChatOutcome chat(CallType type,List<ChatMessage> messages,int max){throw new AssertionError();}
                 public ChatOutcome chat(CallType type,List<ChatMessage> messages,int max,CancellationToken cancellation,StructuredOutput output){return new Completed(content,"stop",100,40,Duration.ZERO,100);}
                 public List<float[]> embed(List<String> inputs){throw new AssertionError("새 임베딩 호출 없음");}
             };
             var policy=TokenBudgetPolicy.current();
-            var composer=new ComposerService(client,new PromptReducer(messages->100,policy),policy,text->1,new ExpiryCheckpoint(),LlmCallObserver.NONE,a->{},"일반 도움말",text->List.of());
-            var input=new ComposerService.Input(List.of(),List.of(),"",List.of(),QUESTION,EvidenceCoverageEvaluator.digests(prepared.outcome().coverage()),Optional.of(prepared.selected().json()),Optional.empty(),List.of());
+            var composer=new ComposerService(client,new PromptReducer(messages->100,policy),policy,text->1,new ExpiryCheckpoint(),LlmCallObserver.NONE,a->{},"일반 도움말");
+            var input=new ComposerService.Input(List.of(),List.of(),"",List.of(),QUESTION,EvidenceCoverageEvaluator.digests(prepared.outcome().coverage()),Optional.of(prepared.selected().json()),Optional.empty());
             var composed=composer.compose(job,input);var answer=composed.answer().orElseThrow();
-            var coverage=new EvidenceCoverageEvaluator().answered(prepared.outcome().coverage(),answer,units);
             String output=System.getenv("AIGW_STAGE5_OUTPUT");
             if(output!=null) {
                 Files.createDirectories(Path.of(output));Files.writeString(Path.of(output,poisoned?"mixed-poisoned.json":"mixed-normal.json"),
-                        SchemaContracts.JSON.writerWithDefaultPrettyPrinter().writeValueAsString(Map.of("question",QUESTION,"needs",needs,"plan",plan,"selected",prepared.selected(),"syntheticRaw",raw,"checkedBefore",checked,"answer",answer,"coverage",coverage))+"\n",StandardOpenOption.CREATE_NEW);
+                        SchemaContracts.JSON.writerWithDefaultPrettyPrinter().writeValueAsString(Map.of("question",QUESTION,"needs",needs,"plan",plan,"selected",prepared.selected(),"syntheticRaw",raw,"answer",answer))+"\n",StandardOpenOption.CREATE_NEW);
             }
-            assertThat(answer.text()).contains(sentence).contains("본인 실효 권한: EQP_READ, MODEL_WRITE").doesNotContain(BAD);
+            assertThat(answer.sentences()).extracting(GroundedAnswer.Sentence::text).containsExactlyElementsOf(poisoned?List.of(sentence,BAD):List.of(sentence));
             int number=edit;assertThat(answer.sentences()).anySatisfy(s->{assertThat(s.text()).isEqualTo(sentence);assertThat(s.citations()).containsExactly(number);});
-            assertThat(coverage.stream().filter(c->c.requirement()!=null&&c.requirement().intent().equals("modelEditHowto"))).allSatisfy(c->{
-                assertThat(c.requirement().sentenceIndexes()).isNotEmpty();assertThat(c.requirement().completion()).isEqualTo(EvidenceCoverage.Completion.UNVERIFIED);
-            });
         }
     }
 }

@@ -68,7 +68,8 @@ class LlmScriptedTransportIT extends LlmStubSupport {
         var job = admitScripted("scripted-budget", "EQP-001 장애 원인 찾아줘", workflowFields(), List.of(classify(wire("INC", "EQP-001", null, null, null)), compose("서술")), Optional.empty(), null);
         assertThat(terminal(job)).isEqualTo("PARTIAL");
         assertThat(result(job.jobId())).containsEntry("status", "PARTIAL").containsEntry("error_code", null);
-        assertThat(payload(job.jobId()).path("answer").path("kind").asString()).isEqualTo("NO_EVIDENCE");
+        // 모든 원천 단위가 예산을 넘어 작성기에 보낼 근거가 0건이면 모델을 부르지 않고 답변을 만들지 않습니다.
+        assertThat(payload(job.jobId()).has("answer")).isFalse();
         assertThat(payload(job.jobId()).path("missingFields").toString()).contains("truncatedItems");
         assertThat(scripts().scriptedCalls(job.jobId(), CallType.COMPOSER)).isZero();
         assertThat(stub.count("/v1/chat/completions")).isZero();
@@ -97,11 +98,14 @@ class LlmScriptedTransportIT extends LlmStubSupport {
         assertThat(jdbc().sql("SELECT capability_id FROM gw.tool_execution WHERE job_id=:id").param("id",job.jobId()).query(String.class).list()).containsExactlyInAnyOrder("logs.search","trace.search");
         assertThat(result(job.jobId())).containsEntry("status", "PARTIAL").containsEntry("error_code", null);
         assertThat(payload(job.jobId()).path("missingFields").toString()).contains("truncatedItems");
-        assertThat(payload(job.jobId()).path("answer").path("kind").asString()).isEqualTo("PARTIAL");
-        assertThat(payload(job.jobId()).path("answer").path("text").asString()).contains("운영 원인 확정이 아닙니다");
+        assertThat(payload(job.jobId()).path("answer").path("kind").asString()).isEqualTo("ANSWER");
+        assertThat(payload(job.jobId()).path("answer").path("sentences")).singleElement().satisfies(sentence -> assertThat(sentence.path("text").asString()).isEqualTo(OBSERVED_TEXT));
+        assertThat(scripts().scriptedCalls(job.jobId(), CallType.COMPOSER)).isOne();
         var value=payload(job.jobId());var rows=new ArrayList<tools.jackson.databind.JsonNode>();for(var block:value.path("blocks"))for(var row:block.path("content").path("rows"))if(row.has("occurredAt"))rows.add(row);
         assertThat(rows).hasSize(4).allSatisfy(row->assertThat(row.path("text").asString()).isEqualTo("EQP-001 장애 원인 관측 자료"));
         var snapshot=json.readTree(jdbc().sql("SELECT jsonb_build_object('answer',answer,'evidence',evidence)::text FROM kn.answer_snapshot WHERE job_id=:job").param("job",job.jobId()).query(String.class).single());
-        assertThat(snapshot.path("answer")).isEqualTo(value.path("answer"));assertThat(snapshot.path("evidence")).hasSize(value.path("answer").path("citations").size());
+        // 스냅샷 근거는 인용 여부와 무관하게 작성기에 보낸 선택 단위 전체(예산 안의 3건)이며 인용 번호는 그 안을 가리킵니다.
+        assertThat(snapshot.path("answer")).isEqualTo(value.path("answer"));assertThat(snapshot.path("evidence")).hasSize(3);
+        assertThat(value.path("answer").path("citations")).isNotEmpty().allSatisfy(citation->assertThat(citation.path("number").asInt()).isBetween(1,snapshot.path("evidence").size()));
     }
 }

@@ -37,20 +37,21 @@ class GroundedQuestionBudgetTest {
         assertThat(terminal.eventType()).isEqualTo("job.failed");
     }
 
-    @Test void ordinaryMissingEvidenceRemainsSuccessfulNoEvidence() throws Exception { assertNoEvidence(execute(Case.NO_EVIDENCE)); }
+    @Test void ordinaryMissingEvidenceDoesNotInvokeTheModel() throws Exception { assertNotComposed(execute(Case.NO_EVIDENCE)); }
 
     @Test void wholeParentTooLargePreservesSelectionTruncationWithoutBecomingAQuestionBudgetError() throws Exception {
         var terminal=execute(Case.PARENT_OVERFLOW);
         assertThat(terminal.jobStatus()).isEqualTo(JobStatus.PARTIAL);assertThat(terminal.resultStatus()).isEqualTo(ResultStatus.PARTIAL);assertThat(terminal.errorCode()).isNull();
         assertThat(terminal.resultPayload().get("missingFields")).isEqualTo(List.of("truncatedItems"));
-        assertThat(SchemaContracts.JSON.valueToTree(terminal.resultPayload().get("answer")).path("kind").asString()).isEqualTo("NO_EVIDENCE");
+        // 예산 축소로 작성기에 보낼 근거가 0건이면 모델을 부르지 않고 답변을 만들지 않습니다.
+        assertThat(terminal.resultPayload()).doesNotContainKey("answer");
     }
 
-    private void assertNoEvidence(TerminalSpec terminal) {
+    private void assertNotComposed(TerminalSpec terminal) {
         assertThat(terminal.jobStatus()).isEqualTo(JobStatus.SUCCEEDED);
         assertThat(terminal.resultStatus()).isEqualTo(ResultStatus.EMPTY);assertThat(terminal.errorCode()).isNull();
-        assertThat(SchemaContracts.JSON.valueToTree(terminal.resultPayload().get("answer")).path("kind").asString()).isEqualTo("NO_EVIDENCE");
-        assertThat(terminal.commitData().orElseThrow().snapshot().orElseThrow().evidence()).isEmpty();
+        assertThat(terminal.resultPayload()).doesNotContainKey("answer");
+        assertThat(terminal.commitData().orElseThrow().snapshot()).isEmpty();
     }
 
     private TerminalSpec execute(Case scenario) throws Exception {
@@ -60,7 +61,7 @@ class GroundedQuestionBudgetTest {
             var job=new JobContext("job","conversation",scope,"delegation",new CancellationToken(),InferenceMode.ENABLED,classification.jobClassification(),new JobRequestInput("message",1,QUESTION,Map.of()));
             PromptTokenCounting counter=messages->tokens.countText(InferenceFixtures.renderer().render(messages));
             var countedMessages=new ArrayList<List<ChatMessage>>();var initialPolicy=TokenBudgetPolicy.current();
-            var probe=new ComposerService(mock(InferenceClient.class),new PromptReducer(messages->{countedMessages.add(List.copyOf(messages));return counter.count(messages);},initialPolicy),initialPolicy,tokens::countText,new ExpiryCheckpoint(),LlmCallObserver.NONE,attempt->{},"일반 도움말",language);
+            var probe=new ComposerService(mock(InferenceClient.class),new PromptReducer(messages->{countedMessages.add(List.copyOf(messages));return counter.count(messages);},initialPolicy),initialPolicy,tokens::countText,new ExpiryCheckpoint(),LlmCallObserver.NONE,attempt->{},"일반 도움말");
             probe.groundedQuestionFits(job);
             var mandatoryMessages=countedMessages.getLast();
             assertThat(SchemaContracts.JSON.readTree(mandatoryMessages.getLast().content()).path("facts").isArray()).isTrue();
@@ -71,7 +72,7 @@ class GroundedQuestionBudgetTest {
             var original=budgets.get(CallType.COMPOSER);budgets.put(CallType.COMPOSER,new TokenBudgetPolicy.CallBudget(limit,original.answerLimit(),original.thinkingLimit(),original.reserveTokens()));
             var policy=new TokenBudgetPolicy(8192,Math.min(3072,limit),budgets);
             var inference=mock(InferenceClient.class);var expiry=new ExpiryCheckpoint();
-            var composer=new ComposerService(inference,new PromptReducer(counter,policy),policy,tokens::countText,expiry,LlmCallObserver.NONE,attempt->{},"일반 도움말",language);
+            var composer=new ComposerService(inference,new PromptReducer(counter,policy),policy,tokens::countText,expiry,LlmCallObserver.NONE,attempt->{},"일반 도움말");
             assertThat(composer.groundedQuestionFits(job)).isEqualTo(scenario!=Case.QUESTION_OVERFLOW);
             var location=new DocumentLocation("bucket","guide.md","a".repeat(64),"설정",1,5);
             String body="설정 조건은 현재 값을 유지한다. ".repeat(15);

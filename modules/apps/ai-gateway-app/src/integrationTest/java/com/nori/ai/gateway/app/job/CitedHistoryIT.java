@@ -94,7 +94,8 @@ class CitedHistoryIT extends LlmStubSupport {
             assertThat(context.getBean(com.nori.ai.gateway.core.result.KnowledgeDocumentStateReader.class).states(scope("actor").perm(),Set.of(key))).containsEntry(key,com.nori.ai.gateway.core.result.KnowledgeDocumentStateReader.State.UNAVAILABLE);
         }
         finally {pauses().release(PausePointRegistry.Point.BEFORE_COMPOSER,"*");}
-        assertSucceeded(job);assertThat(payload(job.jobId()).path("answer").path("kind").asString()).isEqualTo("NO_EVIDENCE");
+        // 다시 확인한 문서를 지금 쓸 수 없으면 작성기에 보낼 근거가 0건이라 모델을 부르지 않고 답변도 만들지 않습니다.
+        assertSucceeded(job);assertThat(payload(job.jobId()).has("answer")).isFalse();
         assertThat(scripts().scriptedCalls(job.jobId(),CallType.COMPOSER)).isZero();
     }
 
@@ -102,8 +103,9 @@ class CitedHistoryIT extends LlmStubSupport {
         seed("a".repeat(64),Set.of("AI_DOC_READ"));var prior=first("independent-first","로그인 화면 아이디 저장은 무엇인가요?",null);
         var independent=(tools.jackson.databind.node.ObjectNode)SchemaContracts.JSON.readTree(wire(false,null));
         var job=admitScripted("independent","그런데 다른 독립 질문: 새 권한 코드는 무엇인가요?",Map.of(),List.of(classify(independent.toString()),composeFacts(FIRST,"e1")),Optional.empty(),prior.conversationId());
-        assertSucceeded(job);assertThat(payload(job.jobId()).path("answer").path("kind").asString()).isEqualTo("NO_EVIDENCE");
-        assertThat(scripts().scriptedCalls(job.jobId(),CallType.COMPOSER)).isZero();
+        assertSucceeded(job);var answer=payload(job.jobId()).path("answer");
+        assertThat(answer.path("kind").asString()).isEqualTo("ANSWER");assertThat(answer.path("sentences")).singleElement().satisfies(sentence->assertThat(sentence.path("text").asString()).isEqualTo(FIRST));
+        assertThat(scripts().scriptedCalls(job.jobId(),CallType.COMPOSER)).isOne();
     }
 
     @Test void longStoredHistoryDropsOldestReferenceAndKeepsOnlyTheMatchedPairInComposer()throws Exception {

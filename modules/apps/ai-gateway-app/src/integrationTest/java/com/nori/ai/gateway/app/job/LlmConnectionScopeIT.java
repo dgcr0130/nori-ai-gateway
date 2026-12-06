@@ -60,8 +60,7 @@ class LlmConnectionScopeIT extends LlmStubSupport {
         var payload = payload(next.jobId());
         assertThat(payload.path("answer").path("kind").asString()).isEqualTo("ANSWER");
         assertThat(payload.path("answer").path("text").asString()).isEqualTo(OBSERVED+"[1]");
-        assertThat(payload.path("coverage").get(0).path("requirement").path("completion").asString()).isIn("UNANSWERED","UNVERIFIED","PARTIAL");
-        assertThat(payload.path("coverage").get(0).path("requirement").path("reasons")).isNotEmpty();
+        assertThat(payload.path("coverage").get(0).path("requirement").path("completion").isNull()).isTrue();
         assertThat(payload.path("missingFields")).isEmpty();
         assertThat(payload.path("toolSummary").get(0).path("status").asString()).isEqualTo("SUCCESS");
         assertThat(payload.path("evidence")).isNotEmpty();
@@ -80,12 +79,14 @@ class LlmConnectionScopeIT extends LlmStubSupport {
             assertThat(calls().requests).singleElement().satisfies(request -> assertThat(request.body().path("toolId").asString()).isEqualTo(SNAPSHOT));
             assertThat(payload(job.jobId()).path("toolSummary").get(0).path("missingFields").toString()).contains("currentLot");
             assertThat(payload(job.jobId()).path("toolSummary").get(0).path("status").asString()).isEqualTo("PARTIAL");
-            assertThat(payload(job.jobId()).path("answer").path("kind").asString()).isEqualTo("PARTIAL");
-            assertThat(payload(job.jobId()).path("answer").path("text").asString()).contains("일부 자료를 확인할 수 없습니다.");
+            assertThat(payload(job.jobId()).path("answer").path("kind").asString()).isEqualTo("ANSWER");
+            assertThat(payload(job.jobId()).path("answer").path("sentences")).singleElement().satisfies(sentence -> assertThat(sentence.path("text").asString()).isEqualTo(OBSERVED));
+            assertThat(payload(job.jobId()).path("answer").path("text").asString()).doesNotContain("일부 자료를 확인할 수 없습니다.");
+            assertThat(scripts().scriptedCalls(job.jobId(), CallType.COMPOSER)).isOne();
         }
     }
 
-    @Test void sentenceRejectionCanCoexistWithSuccessfulToolAndJob() throws Exception {
+    @Test void everyModelSentenceIsDeliveredWithASuccessfulToolAndJob() throws Exception {
         source("SUCCESS", "PARTIAL");
         var job = admitScripted("connection-sentence-reject", "ETC_001 연결 상태", windowOnly(),
                 List.of(classify(intentWire("connection", "ETC_001")), composeSentences(List.of(
@@ -93,9 +94,8 @@ class LlmConnectionScopeIT extends LlmStubSupport {
                         Map.of("text", "ETC_001 설비의 온도는 987654321도입니다.", "factIds", List.of("e1"))))), Optional.empty(), null);
         assertThat(terminal(job)).isEqualTo("SUCCEEDED");
         assertThat(result(job.jobId())).containsEntry("status", "SUCCESS");
-        assertThat(payload(job.jobId()).path("answer").path("kind").asString()).isEqualTo("PARTIAL");
-        assertThat(payload(job.jobId()).path("answer").path("text").asString()).doesNotContain("987654321");
-        assertThat(payload(job.jobId()).path("answer").path("text").asString()).isEqualTo(OBSERVED+"[1]");
+        assertThat(payload(job.jobId()).path("answer").path("kind").asString()).isEqualTo("ANSWER");
+        assertThat(payload(job.jobId()).path("answer").path("text").asString()).isEqualTo(OBSERVED+"[1] ETC_001 설비의 온도는 987654321도입니다.[1]");
     }
 
     @Test void multipleEquipmentKeepsEachReadAndItsSourceFailure() throws Exception {
@@ -124,19 +124,25 @@ class LlmConnectionScopeIT extends LlmStubSupport {
     }
 
     @Test void standardEmptyDeniedUnavailableAndTimeoutRemainDistinctAtToolBoundary() throws Exception {
+        String text = "ETC_001 연결 상태를 확인하지 못했습니다.";
         for (String status : List.of("EMPTY", "DENIED", "SOURCE_UNAVAILABLE", "TIMEOUT")) {
             source(status, "PARTIAL");
             calls().requests.clear();
             var job = admitScripted("connection-source-" + status.toLowerCase(Locale.ROOT), "ETC_001 연결 상태", windowOnly(),
-                    List.of(classify(intentWire("connection", "ETC_001"))), Optional.empty(), null);
+                    List.of(classify(intentWire("connection", "ETC_001")), composeFacts(text)), Optional.empty(), null);
             assertThat(terminal(job)).isEqualTo(status.equals("EMPTY") ? "SUCCEEDED" : "FAILED");
             assertThat(payload(job.jobId()).path("toolSummary").get(0).path("status").asString()).isEqualTo(status);
             assertThat(calls().requests).hasSize(1);
-            assertThat(scripts().scriptedCalls(job.jobId(), CallType.COMPOSER)).isZero();
             if(status.equals("EMPTY")) {
-                assertThat(result(job.jobId())).containsEntry("status","EMPTY");
+                // 0건 조회도 조회 조건 요약 근거 1건이 있어 모델이 작성합니다.
+                assertThat(scripts().scriptedCalls(job.jobId(), CallType.COMPOSER)).isOne();
                 assertThat(payload(job.jobId()).path("answer").path("kind").asString()).isEqualTo("ANSWER");
-                assertThat(payload(job.jobId()).path("answer").path("text").asString()).contains("결과는 0건입니다.").doesNotContain("확인하지 못한 요구");
+                assertThat(payload(job.jobId()).path("answer").path("text").asString()).isEqualTo(text);
+                assertThat(result(job.jobId())).containsEntry("status","EMPTY");
+            } else {
+                // 관측하지 못한 단계는 작성기에 보낼 근거가 0건이라 모델을 부르지 않습니다.
+                assertThat(scripts().scriptedCalls(job.jobId(), CallType.COMPOSER)).isZero();
+                assertThat(payload(job.jobId()).has("answer")).isFalse();
             }
         }
     }

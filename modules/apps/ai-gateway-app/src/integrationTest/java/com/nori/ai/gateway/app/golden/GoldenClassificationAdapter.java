@@ -243,22 +243,20 @@ final class GoldenClassificationAdapter implements AutoCloseable {
         try(var language=new com.nori.ai.gateway.persistence.knowledge.MemoryDocumentKeywordIndex()) {
             com.nori.ai.gateway.core.knowledge.SearchSettings search=bean(core,"searchSettings",environment);
             var composer=GoldenClassificationAdapter.<ComposerService>bean(new WorkflowExecutionConfiguration(),"composerService",inference,
-                new com.nori.ai.gateway.core.budget.PromptReducer(counter,settings.policy()),settings.policy(),tokenizer,expiry,Optional.of(observer),(LlmCallAudit)a->{},language,environment,search,systems);
+                new com.nori.ai.gateway.core.budget.PromptReducer(counter,settings.policy()),settings.policy(),tokenizer,expiry,Optional.of(observer),(LlmCallAudit)a->{},environment,search,systems);
             var inputs=new GroundingInputs(systems,registry,new ContentSanitizer(),gitProjects(root));
             com.nori.ai.gateway.core.knowledge.DocumentSearch noSearch=(a,b,c,d)->{throw new AssertionError("업무 골든은 문서를 검색하지 않습니다");};
             var grounding=new WorkflowGrounding(noSearch,language,search,new EvidenceSelection(tokenizer::countText,settings.policy().evidenceTokens()),inputs,Clock.fixed(observed,ZoneOffset.UTC),expiry,composer::fitsGrounded);
             var prepared=grounding.prepare(job,plan,outcome,new ToolCallBudget());
-            // 사례 4는 충분성 gate를 우회해 작성기 자체의 대상 대조를 독립적으로 시험합니다.
-            var input=new ComposerService.Input(List.of(),List.of(),"",List.of(),value.question(),List.of(),Optional.of(prepared.selected().json()),prepared.history(),value.targets());
+            var input=new ComposerService.Input(List.of(),List.of(),"",List.of(),value.question(),List.of(),Optional.of(prepared.selected().json()),prepared.history());
             var composed=composer.compose(job,input);var answer=composed.answer().orElseThrow(()->new AssertionError("작성 결과가 없습니다: "+composed.outcome()));
             int returnedRows=0;
             for(var response:transport.responses) {
                 Object raw=response.get("rawResponse");
                 if(raw instanceof String text) returnedRows+=SchemaContracts.JSON.readTree(text).path("sentences").size();
             }
-            long summaries=prepared.selected().units().stream().filter(u->u.location().path("ref").asString().endsWith(":result-summary")).count();
             var record=new LinkedHashMap<String,Object>();record.put("answer",answer);record.put("calls",composed.calls());record.put("outcome",composed.outcome().name());
-            record.put("deletedSentences",returnedRows-(answer.sentences().size()-summaries));record.put("diagnostics",diagnostics);
+            record.put("deletedSentences",returnedRows-answer.sentences().size());record.put("diagnostics",diagnostics);
             record.put("fixtureSha256",AnswerSnapshot.sha(new String(bytes,java.nio.charset.StandardCharsets.UTF_8)));record.put("configurationSha256",composer.configurationSha256());
             record.put("inputCount",items.size());record.put("fitsSelected",composer.fitsGrounded(job,prepared.selected().units(),prepared.history()));record.put("selectedCount",prepared.selected().units().size());record.put("truncatedItems",prepared.selected().truncatedItems());record.put("selected",prepared.selected().units());
             return record;

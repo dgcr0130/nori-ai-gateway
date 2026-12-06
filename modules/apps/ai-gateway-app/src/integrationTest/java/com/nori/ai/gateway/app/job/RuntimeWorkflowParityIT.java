@@ -50,7 +50,7 @@ class RuntimeWorkflowParityIT extends LlmStubSupport {
         context.getBean(Control.class).singleton=graph.equals("singleton");var repo=context.getBean(RuntimeConfigRepository.class);String id=RuntimeTestSnapshots.prepare(context,"parity-"+UUID.randomUUID(),1,4,60,180);assertThat(repo.begin(id,id,repo.snapshot().version(),id,null)).isTrue();assertThat(repo.activateTarget(id,0,new RuntimeConfigRepository.Ack(id,0,id,"c".repeat(64),"a".repeat(64)))).isTrue();
         calls().requests.clear();calls().responder=request->LlmConnectionScopeIT.reply(request,variant.equals("empty")?"EMPTY":"SUCCESS","PARTIAL");String observed=LlmConnectionScopeIT.OBSERVED;
         var replies=new ArrayList<com.nori.ai.gateway.app.hooks.TestHookRegistry.LlmReply>();replies.add(classify(intentWire("connection","ETC_001")));
-        if(!variant.equals("empty"))replies.add(variant.equals("sentence-rejected")?composeSentences(List.of(Map.of("text",observed,"factIds",List.of("e1")),Map.of("text","ETC_001 설비의 온도는 987654321도입니다.","factIds",List.of("e1")))):composeFacts(observed,"e1"));
+        replies.add(variant.equals("empty")?composeFacts("ETC_001 연결 상태 조회 결과가 없습니다."):variant.equals("two-sentences")?composeSentences(List.of(Map.of("text",observed,"factIds",List.of("e1")),Map.of("text","ETC_001 설비의 온도는 987654321도입니다.","factIds",List.of("e1")))):composeFacts(observed,"e1"));
         var job=admitScripted("parity-"+variant+"-"+graph,"ETC_001 연결 상태",windowOnly(),replies,Optional.empty(),null);String state=terminal(job);var value=payload(job.jobId());
         var shape=new LinkedHashMap<String,Object>();shape.put("job",state);shape.put("result",result(job.jobId()).get("status"));shape.put("answerKind",value.path("answer").path("kind").asString());shape.put("answerText",value.path("answer").path("text").asString());shape.put("coverage",value.path("coverage"));shape.put("missingFields",value.path("missingFields"));
         shape.put("steps",value.path("toolSummary").valueStream().map(step->Map.of("step",step.path("stepId").asString(),"status",step.path("status").asString())).toList());
@@ -58,11 +58,11 @@ class RuntimeWorkflowParityIT extends LlmStubSupport {
         shape.put("calls",calls().requests.stream().map(call->call.body().path("toolId").asString()).toList());
         shape.put("tokens",jdbc().sql("SELECT token_usage::text AS tokens,versions::text AS versions,reduction::text AS reduction,status,error_code FROM gw.audit_event WHERE job_id=:job AND event_type='LLM_CALL' ORDER BY id").param("job",job.jobId()).query().listOfRows());
         assertThat(state).isIn("SUCCEEDED","PARTIAL");assertThat(calls().requests).singleElement().satisfies(call->assertThat(call.body().path("toolId").asString()).isEqualTo(LlmConnectionScopeIT.CONNECTION));
-        assertThat(shape.get("evidence")).isEqualTo((long)value.path("evidence").size());assertThat(scripts().scriptedCalls(job.jobId(),com.nori.ai.gateway.core.budget.CallType.CLASSIFY)).isOne();assertThat(scripts().scriptedCalls(job.jobId(),com.nori.ai.gateway.core.budget.CallType.COMPOSER)).isEqualTo(variant.equals("empty")?0:1);
+        assertThat(shape.get("evidence")).isEqualTo((long)value.path("evidence").size());assertThat(scripts().scriptedCalls(job.jobId(),com.nori.ai.gateway.core.budget.CallType.CLASSIFY)).isOne();assertThat(scripts().scriptedCalls(job.jobId(),com.nori.ai.gateway.core.budget.CallType.COMPOSER)).isOne();
         System.out.println("P03_GRAPH_PARITY variant="+variant+" graph="+graph+" value="+shape);return shape;
     }
     @Test void actualCurrentSingletonAndRevisionBundleHaveTheSameBusinessGroundingMeaningAndBudgets()throws Exception{
-        for(String variant:List.of("success","empty","sentence-rejected"))assertThat(observe(variant,"revision")).as(variant).isEqualTo(observe(variant,"singleton"));
+        for(String variant:List.of("success","empty","two-sentences"))assertThat(observe(variant,"revision")).as(variant).isEqualTo(observe(variant,"singleton"));
     }
     @Test void factoryErrorAfterRuntimeAllocationReleasesNativeResourcesAndAllowsRetry(){
         var repository=context.getBean(RuntimeConfigRepository.class);String active=repository.snapshot().revision();

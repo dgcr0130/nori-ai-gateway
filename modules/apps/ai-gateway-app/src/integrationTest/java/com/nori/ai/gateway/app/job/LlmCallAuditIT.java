@@ -75,7 +75,8 @@ class LlmCallAuditIT extends LlmStubSupport {
                 List.of(classify(wire("LQ", "EQP-001", null, null, null)), compose("대체 서술 FALLBACKQZ")), Optional.empty(), null);
             assertThat(terminal(job)).isEqualTo("PARTIAL");
             assertThat(result(job.jobId())).containsEntry("status","PARTIAL").containsEntry("error_code",null);
-            assertThat(payload(job.jobId()).path("answer").path("kind").asString()).isEqualTo("NO_EVIDENCE");
+            // 과대 단위가 통째로 빠져 작성기에 보낼 근거가 0건이면 모델을 부르지 않고 답변을 만들지 않습니다.
+            assertThat(payload(job.jobId()).has("answer")).isFalse();
             assertThat(payload(job.jobId()).path("missingFields").toString()).contains("truncatedItems");
             assertThat(scripts().scriptedCalls(job.jobId(), CallType.CLASSIFY)).isEqualTo(1);
             assertThat(scripts().scriptedCalls(job.jobId(), CallType.COMPOSER)).isZero();

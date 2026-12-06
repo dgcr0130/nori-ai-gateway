@@ -12,7 +12,7 @@ import static org.assertj.core.api.Assertions.*;
 class CoverageOutcomeSeparationTest {
     private final EvidenceCoverageEvaluator evaluator=new EvidenceCoverageEvaluator();
     private final EvidenceCoverage coverage=new EvidenceCoverage(EvidenceNeed.S,EvidenceCoverage.Status.COLLECTED,false,List.of(),List.of("연결 상태"),List.of(),
-        new EvidenceCoverage.Requirement("r1","연결 상태","connection","ETC_001",List.of("call-1"),false,List.of(),List.of(),EvidenceCoverage.Completion.UNVERIFIED,List.of("SEMANTIC_UNVERIFIED")));
+        new EvidenceCoverage.Requirement("r1","연결 상태","connection","ETC_001",List.of("call-1"),false,List.of(),null,null,List.of("SEMANTIC_UNVERIFIED")));
 
     @Test void unverifiedMeaningPreservesNormalPartialAndZeroAnswerBytesAndProcessingStatus() {
         for(String kind:List.of("ANSWER","PARTIAL","NO_EVIDENCE")) {
@@ -25,7 +25,8 @@ class CoverageOutcomeSeparationTest {
             assertThat(result.resultPayload().get("answer")).isEqualTo(answer);
             assertThat(result.resultPayload().get("status")).isEqualTo(status.name());
             @SuppressWarnings("unchecked") var diagnostic=(List<EvidenceCoverage>)result.resultPayload().get("coverage");
-            assertThat(diagnostic.getFirst().requirement().completion()).isNotEqualTo(EvidenceCoverage.Completion.ANSWERED);
+            // 서버가 계산하지 않은 완료 상태와 답변 문장 번호를 채우지 않습니다.
+            assertThat(diagnostic.getFirst().requirement().completion()).isNull();assertThat(diagnostic.getFirst().requirement().sentenceIndexes()).isNull();
             assertThat(diagnostic.getFirst().requirement().reasons()).contains("SEMANTIC_UNVERIFIED");
         }
     }

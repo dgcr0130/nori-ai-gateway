@@ -9,14 +9,14 @@ import java.util.Objects;
  * 자료 없음·미지원·권한 거부·Source 장애·보존 범위 밖·미실행·관측 불가를 구분한다.
  */
 public record EvidenceCoverage(EvidenceNeed need, Status status, boolean serverAdded, List<Source> sources, List<String> reportItems, List<String> unavailableItems, Requirement requirement) {
-    /** 수집 상태와 답변 연결을 분리합니다. ANSWERED는 서버의 제한된 대조를 통과한 경우에만 사용합니다. */
+    /** 수집 상태와 답변 연결을 분리합니다. ANSWERED는 서버의 제한된 대조를 통과한 경우에만 사용합니다. 서버가 대조하지 않으면 completion·sentenceIndexes는 null입니다. */
     public enum Completion { ANSWERED, PARTIAL, UNANSWERED, UNVERIFIED }
     public record Requirement(String id, String request, String intent, String subject, List<String> stepIds,
             boolean documents, List<Integer> factNumbers, List<Integer> sentenceIndexes, Completion completion, List<String> reasons, List<String> documentKeys) {
         public Requirement(String id,String request,String intent,String subject,List<String> stepIds,boolean documents,List<Integer> factNumbers,List<Integer> sentenceIndexes,Completion completion,List<String> reasons){this(id,request,intent,subject,stepIds,documents,factNumbers,sentenceIndexes,completion,reasons,List.of());}
         public Requirement {
-            Objects.requireNonNull(id); Objects.requireNonNull(request); Objects.requireNonNull(intent); Objects.requireNonNull(completion);
-            stepIds=List.copyOf(stepIds); factNumbers=List.copyOf(factNumbers); sentenceIndexes=List.copyOf(sentenceIndexes); reasons=List.copyOf(reasons);
+            Objects.requireNonNull(id); Objects.requireNonNull(request); Objects.requireNonNull(intent);
+            stepIds=List.copyOf(stepIds); factNumbers=List.copyOf(factNumbers); sentenceIndexes=sentenceIndexes==null?null:List.copyOf(sentenceIndexes); reasons=List.copyOf(reasons);
             documentKeys=documentKeys==null?List.of():List.copyOf(documentKeys);
         }
     }

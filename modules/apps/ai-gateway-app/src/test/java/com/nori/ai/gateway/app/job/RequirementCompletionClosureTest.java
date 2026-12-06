@@ -25,7 +25,7 @@ import static org.mockito.Mockito.*;
 
 /** 분류 이후 실제 계획·수집·Composer·종결·스냅샷을 연결하며 조회와 모델 응답만 고정합니다. */
 class RequirementCompletionClosureTest {
-    @Test void koreanSourceLabelCompletesThroughComposerTerminalAndSnapshotWithTheSameBudgetMetadata() throws Exception {
+    @Test void koreanSourceLabelAnswerPassesThroughComposerTerminalAndSnapshotWithTheSameBudgetMetadata() throws Exception {
         String question="CLN_001 설비 포트 알려줘",sentence="CLN_001 설비 포트(eqpPort): 6100",tool="fixture.registration";
         var now=Instant.parse("2026-11-26T00:00:00Z");var expiry=new ExpiryCheckpoint();var sanitizer=new ContentSanitizer();
         var scope=new VerifiedSystemScope(OwnerSystem.TC,"svc",new ActorRef("actor"),"actor",Set.of("READ"),"pdg",now.minusSeconds(1),now.plusSeconds(60),"job");
@@ -50,7 +50,7 @@ class RequirementCompletionClosureTest {
             public List<float[]> embed(List<String> text){throw new AssertionError("임베딩 조회 금지");}
         };
         try(var language=new MemoryDocumentKeywordIndex()) {
-            var policy=TokenBudgetPolicy.current();var composer=new ComposerService(inference,new PromptReducer(messages->100,policy),policy,String::length,expiry,LlmCallObserver.NONE,a->{},"일반 도움말",language);
+            var policy=TokenBudgetPolicy.current();var composer=new ComposerService(inference,new PromptReducer(messages->100,policy),policy,String::length,expiry,LlmCallObserver.NONE,a->{},"일반 도움말");
             var config=new GatewaySystemsProperties.SystemConfig("fixture","digest","jwks",null,null,List.of(),List.of(),List.of(),List.of(),List.of(),"REVIEW",Map.of());
             var inputs=new GroundingInputs(new GatewaySystemsProperties(Map.of("TC",config)),registry,sanitizer);
             var budget=new WorkflowGrounding.TransmissionBudget() {
@@ -64,7 +64,6 @@ class RequirementCompletionClosureTest {
             var adapter=new WorkflowExecutionAdapter(registry,builder,executor,mock(WorkflowResourceResolverFactory.class),new TimeWindowResolver(),mock(MessageRepository.class),expiry,sanitizer,new TerminalOutcomeAssembler(),new ConversationSummaryBuilder(),new EvidenceAssembler(),mock(AuditRecorder.class),Optional.of(composer),new LogSummarizer(),Optional.empty(),Optional.of(grounding));
             var terminal=adapter.execute(job);var payload=SchemaContracts.JSON.valueToTree(terminal.resultPayload());
             assertThat(terminal.resultStatus()).isEqualTo(ResultStatus.SUCCESS);assertThat(terminal.jobStatus()).isEqualTo(JobStatus.SUCCEEDED);
-            assertThat(payload.path("coverage").get(0).path("requirement").path("completion").asString()).isEqualTo("ANSWERED");
             assertThat(payload.path("answer").path("text").asString()).isEqualTo(sentence+"[1]");
             assertThat(captured).hasSize(1);assertThat(fits).contains(captured.getFirst());
             assertThat(captured.getFirst()).contains("unrelatedNullable","missingFields","coverage","call-1");

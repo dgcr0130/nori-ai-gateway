@@ -113,7 +113,7 @@ class Stage8ResponseQualityTest {
             var expiry=new ExpiryCheckpoint();var sanitizer=new ContentSanitizer();
             var diagnostics=new ArrayList<Object>();
             LlmCallAudit audit=a->{diagnostics.add(a);save("llm-audit.json",diagnostics);};
-            var composer=new ComposerService(inference,new PromptReducer(counter,policy),policy,tokenizer::countText,expiry,LlmCallObserver.NONE,audit,"일반 도움말",language);
+            var composer=new ComposerService(inference,new PromptReducer(counter,policy),policy,tokenizer::countText,expiry,LlmCallObserver.NONE,audit,"일반 도움말");
             save("runtime.json",Map.of("model",settings.generationModel(),"baseUrl",settings.baseUrl(),"tokenizerSha256",settings.tokenCounting().sha256(),"policy",policy,"intents",intents,"root",root.toString(),"clock",AT,"timezone","Asia/Seoul"));
             var cases=SchemaContracts.JSON.readTree(Files.readString(Path.of(System.getenv("AIGW_STAGE4_CASES"))));
             var results=new ArrayList<Object>();var byId=new HashMap<String,Map<String,Object>>();

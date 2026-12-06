@@ -12,7 +12,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.*;
 
-/** 문서 충분성·실제 작성·원문 대조 뒤에만 영문 리터럴의 최소 형식을 확인합니다. */
+/** 영문 출력 문구를 묻는 문서 질문에서도 모델이 쓴 문장을 고치거나 지우지 않고 그대로 답변으로 돌려주는지 확인합니다. */
 class EnglishLiteralAnswerIT extends LlmStubSupport {
     private static final String QUESTION="저장 검증 성공 시 나오는 정확한 영어 출력 문구는 무엇인가요?";
     @BeforeEach void matchingEmbeddingBatch() {
@@ -42,10 +42,10 @@ class EnglishLiteralAnswerIT extends LlmStubSupport {
         assertThat(stub.received().stream().filter(request->request.path().equals("/v1/embeddings")).map(request->json.readTree(request.body()).path("input").size()).toList()).containsExactly(1);
         return job;
     }
-    @Test void sourceValidatedUnrelatedKoreanSaveSuccessCannotSatisfyExplicitEnglishOutput() throws Exception {
+    @Test void modelSentenceWithoutTheRequestedEnglishLiteralIsDeliveredAsWritten() throws Exception {
         seed("저장 검증 성공 안내가 나타난다.");var job=run("literal-missing","저장 검증 성공 안내가 나타난다.");
         var answer=payload(job.jobId()).path("answer");assertThat(result(job.jobId())).containsEntry("status","SUCCESS").containsEntry("error_code",null);
-        assertThat(answer.path("kind").asString()).isEqualTo("PARTIAL");assertThat(answer.path("text").asString()).isEqualTo("확인된 조회 결과를 문장으로 정리하지 못했습니다. 필요한 항목을 구체적으로 지정해 다시 질문해 주세요.");assertThat(answer.path("sentences")).isEmpty();assertThat(answer.path("citations")).hasSize(1);
+        assertThat(answer.path("kind").asString()).isEqualTo("ANSWER");assertThat(answer.path("text").asString()).isEqualTo("저장 검증 성공 안내가 나타난다.[1]");assertThat(answer.path("sentences")).hasSize(1);assertThat(answer.path("citations")).hasSize(1);
     }
     @Test void actualEnglishLiteralAndSupportingKoreanContextRemainSourceValidatedAnswer() throws Exception {
         String contextText="저장 검증 성공 안내를 확인한다.",literal="영어 출력 문구는 \"SAVED OK\"이다.";

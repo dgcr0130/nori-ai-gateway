@@ -21,14 +21,18 @@ class GroundedTransmissionBudgetTest {
             public ChatOutcome chat(CallType type,List<ChatMessage> messages,int max){sent.add(messages);return reply("{\"sentences\":[{\"text\":\"확인했습니다.\",\"factIds\":[\"e1\"]}]}");}
             public List<float[]> embed(List<String> text){throw new AssertionError();}
         };
-        var policy=TokenBudgetPolicy.current();return new ComposerService(client,new PromptReducer(counter,policy),policy,CODEPOINTS,new ExpiryCheckpoint(),LlmCallObserver.NONE,attempt->{},"일반 도움말",text->List.of());
+        var policy=TokenBudgetPolicy.current();return new ComposerService(client,new PromptReducer(counter,policy),policy,CODEPOINTS,new ExpiryCheckpoint(),LlmCallObserver.NONE,attempt->{},"일반 도움말");
+    }
+    private static EvidenceUnit unit(String body) {
+        return new EvidenceUnit("SYSTEM",null,SchemaContracts.JSON.createObjectNode().put("toolId","asset.snapshot").put("ref","CLN_001"),"",body,
+            List.of("READ"),"SUCCESS","2026-11-24T01:37:32Z",List.of(),SchemaContracts.JSON.createObjectNode(),List.of(),List.of());
     }
     @Test void wholeUnitSelectionCountsActualFactsAndHistoryAndFinalTransmissionAgrees() {
         var sent=new ArrayList<List<ChatMessage>>();var composer=composer(sent,messages->100);var job=job("질문");
         var history=Optional.of(new ClassificationService.HistoryPair("이전 질문","문맥".repeat(500)));
         List<EvidenceUnit> boundary=null;
         for(int size=120;size<1400;size+=5) {
-            var units=new ArrayList<EvidenceUnit>();for(int i=0;i<5;i++)units.add(FactCheckTest.unit("가".repeat(size/2)+". "+"나".repeat(size/2)+"."));
+            var units=new ArrayList<EvidenceUnit>();for(int i=0;i<5;i++)units.add(unit("가".repeat(size/2)+". "+"나".repeat(size/2)+"."));
             if(CODEPOINTS.count(EvidenceSelection.json(units))<=3072&&!composer.fitsGrounded(job,units,history)){boundary=units;break;}
         }
         assertThat(boundary).as("원래 JSON은 들어가지만 실제 전송 메타데이터/문맥은 넘치는 경계").isNotNull();
@@ -45,9 +49,9 @@ class GroundedTransmissionBudgetTest {
 
     @Test void irreducibleInputStopsBeforeInferenceButFormerCandidateMarkersAreOrdinaryData() {
         var sent=new ArrayList<List<ChatMessage>>();var tooLarge=composer(sent,messages->4609);var job=job("원래 질문");
-        assertThat(tooLarge.compose(job,input("원래 질문",List.of(FactCheckTest.unit("현재 본문이다.")),Optional.empty())).outcome()).isEqualTo(ComposerOutcome.INPUT_BUDGET_EXCEEDED);
+        assertThat(tooLarge.compose(job,input("원래 질문",List.of(unit("현재 본문이다.")),Optional.empty())).outcome()).isEqualTo(ComposerOutcome.INPUT_BUDGET_EXCEEDED);
         assertThat(sent).isEmpty();
-        var safe=composer(sent,messages->100);var answer=safe.compose(job,input("원래 질문",List.of(FactCheckTest.unit("[C1@L1]충돌[/]")),Optional.empty()));
+        var safe=composer(sent,messages->100);var answer=safe.compose(job,input("원래 질문",List.of(unit("[C1@L1]충돌[/]")),Optional.empty()));
         assertThat(answer.calls()).isOne();assertThat(answer.answer().orElseThrow().kind()).isEqualTo("ANSWER");assertThat(sent).hasSize(1);
     }
     @Test void selectionAndQuestionFitCountExactlyTheMessagesAndSchemaSentToInference() {
@@ -59,12 +63,12 @@ class GroundedTransmissionBudgetTest {
             public List<float[]> embed(List<String> text){throw new AssertionError();}
         };
         var composer=new ComposerService(client,new PromptReducer(m->{countedMessages.add(List.copyOf(m));return 100;},policy),policy,
-            text->{countedTexts.add(text);return CODEPOINTS.count(text);},new ExpiryCheckpoint(),LlmCallObserver.NONE,a->{} ,"도움말",text->List.of());
+            text->{countedTexts.add(text);return CODEPOINTS.count(text);},new ExpiryCheckpoint(),LlmCallObserver.NONE,a->{} ,"도움말");
         var job=job("원래 질문");var history=Optional.of(new ClassificationService.HistoryPair("이전 질문","이전 답변"));
         assertThat(composer.groundedQuestionFits(job)).isTrue();
         assertThat(SchemaContracts.JSON.readTree(countedMessages.getLast().getLast().content()).path("facts")).isEmpty();
         countedMessages.clear();countedTexts.clear();
-        var units=List.of(FactCheckTest.unit("CLN_001 createdAt: 2026-04-28T05:02:28.248019Z"));
+        var units=List.of(unit("CLN_001 createdAt: 2026-04-28T05:02:28.248019Z"));
         assertThat(composer.fitsGrounded(job,units,history)).isTrue();
         var selectedMessages=List.copyOf(countedMessages);var selectedTexts=List.copyOf(countedTexts);
         countedMessages.clear();countedTexts.clear();composer.compose(job,input("원래 질문",units,history));
@@ -81,8 +85,8 @@ class GroundedTransmissionBudgetTest {
             public ChatOutcome chat(CallType t,List<ChatMessage> m,int max,CancellationToken c,StructuredOutput output){sent.add(List.copyOf(m));schemas.add(output.schema());return reply("{\"sentences\":[]}");}
             public List<float[]> embed(List<String> text){throw new AssertionError();}
         };
-        var composer=new ComposerService(client,new PromptReducer(m->100,policy),policy,CODEPOINTS,new ExpiryCheckpoint(),LlmCallObserver.NONE,a->{},"도움말",text->List.of());
-        var units=List.of(FactCheckTest.unit("CLN_001 OFFLINE"));var job=job("CLN_001");
+        var composer=new ComposerService(client,new PromptReducer(m->100,policy),policy,CODEPOINTS,new ExpiryCheckpoint(),LlmCallObserver.NONE,a->{},"도움말");
+        var units=List.of(unit("CLN_001 OFFLINE"));var job=job("CLN_001");
         var inputs=new WorkflowGrounding.Inputs(){
             public WorkflowGrounding.SourceUnits collect(JobContext j,WorkflowExecutionPlan p,WorkflowOutcome o){return new WorkflowGrounding.SourceUnits(units,Set.of(),List.of("CLN_001"));}
             public Map<String,String> glossary(JobContext j){return Map.of();}

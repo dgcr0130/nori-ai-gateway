@@ -49,13 +49,11 @@ class ComposerServiceTest {
             List.of(new PromptDraft.ToolResult("snapshot", toolText, toolText)), "{\"errorCodes\":[\"E_TIMEOUT\"]}", rawLines, "설비 상태 알려줘");
     }
 
-    @Test void composedNarrativeKeepsValidCitationsRemovesInventedOnesAndCountsUngroundedNumbersWithoutBlocking() {
+    @Test void composedNarrativeIsReturnedExactlyAsTheModelWroteIt() {
         var client = new ScriptedClient(reply("설비는 정상이다[e1]. 오류 4242건이 있었다[e9][e0]."));
         var result = service(client, 2_816).compose(job(), input(List.of("line"), "{\"items\":[{\"state\":\"RUN\"}]}"));
         assertThat(result.outcome()).isEqualTo(ComposerOutcome.COMPOSED);
-        assertThat(result.narrative()).contains("설비는 정상이다[e1]. 오류 4242건이 있었다.");
-        assertThat(result.citationViolations()).isEqualTo(2);
-        assertThat(result.numberViolations()).isOne();
+        assertThat(result.narrative()).contains("설비는 정상이다[e1]. 오류 4242건이 있었다[e9][e0].");
         assertThat(result.calls()).isOne();
         var sent = client.sent.getFirst();
         assertThat(sent.maxTokens()).isEqualTo(5_248);
@@ -84,7 +82,7 @@ class ComposerServiceTest {
         for (var bad : List.of(reply("응답 SENTINEL-THINK </think>"), reply("가".repeat(129)), reply("잘린 서술", "length"))) {
             var client = new ScriptedClient(bad, bad);
             var failed = service(client, 2_816).compose(job(), input(List.of(), "{}"));
-            assertThat(failed).isEqualTo(new ComposerService.Result(ComposerOutcome.LLM_UNAVAILABLE, Optional.empty(), 2, 0, 0, List.of()));
+            assertThat(failed).isEqualTo(new ComposerService.Result(ComposerOutcome.LLM_UNAVAILABLE, Optional.empty(), 2, List.of()));
         }
         var exact = new ScriptedClient(reply("가".repeat(128)));
         assertThat(service(exact, 2_816).compose(job(), input(List.of(), "{}")).outcome()).isEqualTo(ComposerOutcome.COMPOSED);

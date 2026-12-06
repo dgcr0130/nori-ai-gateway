@@ -64,7 +64,7 @@ public final class WorkflowExecutionAdapter implements com.nori.ai.gateway.core.
             prepared=grounding.get().prepare(job,plan,outcome,calls);outcome=prepared.outcome();
         }
         if(prepared!=null) {
-            if(prepared.sufficient()&&job.inferenceMode()==InferenceMode.ENABLED&&outcome.rejection().isEmpty()&&pauses.isPresent())pauses.get().hit(com.nori.ai.gateway.app.hooks.PausePointRegistry.Point.BEFORE_COMPOSER,job.jobId());
+            if(job.inferenceMode()==InferenceMode.ENABLED&&outcome.rejection().isEmpty()&&pauses.isPresent())pauses.get().hit(com.nori.ai.gateway.app.hooks.PausePointRegistry.Point.BEFORE_COMPOSER,job.jobId());
             prepared=grounding.orElseThrow().refresh(job,prepared);
             outcome=prepared.outcome();
         }
@@ -73,17 +73,16 @@ public final class WorkflowExecutionAdapter implements com.nori.ai.gateway.core.
         return complete(job,spec,outcome,resolved.values(),context,prepared==null?List.of():prepared.selected().units());
     }
     /**
-     * 추론 활성 사실 질의는 실제 선택 본문의 충분성을 통과한 때에만 작성합니다. 일반 도움말은 기존 경로를 유지합니다.
+     * 추론 활성 질의는 수집한 근거와 함께 모델에 작성을 맡기고, 모델 답변을 그대로 결과에 싣습니다.
+     * 근거 경로에서 작성기에 보낼 근거 단위가 0건이면 근거 없이 작성하지 않도록 모델을 부르지 않습니다.
      * 결과는 core ComposerOutcome으로 집계하며 추론 비활성 모드는 서술을 연결하지 않습니다.
      */
     private TerminalSpec composeAndAssemble(JobContext job,WorkflowDefinition definition,WorkflowOutcome outcome,WorkflowGrounding.Prepared prepared) throws InterruptedException {
         if(job.inferenceMode()!=InferenceMode.ENABLED||outcome.rejection().isPresent())return assembler.assemble(outcome,ComposerOutcome.NOT_INVOKED,job.inferenceMode());
         var service=composer.orElseThrow(()->new IllegalStateException("서술 구현이 없습니다"));
         if(prepared!=null&&!service.groundedQuestionFits(job))return assembler.assemble(outcome,ComposerOutcome.INPUT_BUDGET_EXCEEDED,job.inferenceMode());
-        if(prepared!=null&&!prepared.sufficient()) {
-            if(!grounding.orElseThrow().onlyBoundedObservations(job,prepared))return assembler.assemble(outcome,ComposerOutcome.NOT_INVOKED,job.inferenceMode());
-            return assembler.assembleAnswer(outcome,service.observations(job,ComposerInputs.selected(job,prepared)),job.inferenceMode());
-        }
+        // 작성 입력은 재확인 뒤 선택 단위만 담습니다(ComposerInputs.selected). 예산 축소·권한 회수로 0건이 된 경우도 같습니다.
+        if(prepared!=null&&prepared.selected().units().isEmpty())return assembler.assemble(outcome,ComposerOutcome.NOT_INVOKED,job.inferenceMode());
         if(prepared==null&&pauses.isPresent())pauses.get().hit(com.nori.ai.gateway.app.hooks.PausePointRegistry.Point.BEFORE_COMPOSER,job.jobId());
         var input=prepared==null?ComposerInputs.build(job,outcome,definition.answerSource()==WorkflowDefinition.AnswerSource.REGISTRY_VIEW,registry,sanitizer,logSummarizer):ComposerInputs.selected(job,prepared);
         body(System.getLogger(getClass().getName()),INFO,"COMPOSER_INPUT",SchemaContracts.JSON.writeValueAsString(input),"jobId",job.jobId());
@@ -102,13 +101,6 @@ public final class WorkflowExecutionAdapter implements com.nori.ai.gateway.core.
             missing.add("truncatedItems");if(status==ResultStatus.SUCCESS)status=ResultStatus.PARTIAL;
         }
         if(!missing.isEmpty())payload.put("missingFields",List.copyOf(missing));
-        String answerKind=SchemaContracts.JSON.valueToTree(payload.get("answer")).path("kind").asString("");
-        boolean observedAnswer=Set.of("ANSWER","PARTIAL").contains(answerKind)&&grounding.orElseThrow().onlyBoundedObservations(job,prepared);
-        boolean noEvidence=(!prepared.sufficient()&&!observedAnswer)||prepared.selected().units().isEmpty()||answerKind.equals("NO_EVIDENCE");
-        if(noEvidence) {
-            payload.put("answer",Map.of("kind","NO_EVIDENCE","text","근거 없음","citations",List.of(),"sentences",List.of()));
-            if(!prepared.selected().truncatedItems()&&Set.of(ResultStatus.SUCCESS,ResultStatus.EMPTY).contains(status))status=ResultStatus.EMPTY;
-        }
         var summary=new ArrayList<Map<String,Object>>();
         for(Object value:(List<?>)payload.getOrDefault("toolSummary",List.of())) {
             var row=new LinkedHashMap<>(object(value));var stage=prepared.outcome().stages().stream().filter(s->s.stepId().equals(row.get("stepId"))).findFirst().orElseThrow();var r=stage.result();

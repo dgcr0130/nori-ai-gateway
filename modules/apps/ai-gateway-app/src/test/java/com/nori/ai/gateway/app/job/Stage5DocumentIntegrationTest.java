@@ -65,7 +65,7 @@ class Stage5DocumentIntegrationTest {
             var prepared=grounding.prepare(job,plan,outcome,new ToolCallBudget());
             assertThat(prepared.selected().units().stream().map(unit->unit.location().path("objectKey").asString()).distinct()).containsAll(allowed);
             assertThat(prepared.selected().units()).anySatisfy(unit->assertThat(unit.location().path("section").asString()).isEqualTo("root 모델을 새로 등록하기"));
-            assertThat(prepared.selected().units()).anySatisfy(unit->{assertThat(unit.location().path("section").asString()).isEqualTo("모델 서버 배포 절차 개요");assertThat(unit.values().path("documentGuideExcerpt").asBoolean()).isTrue();assertThat(unit.body()).contains("선택에 추가","설정 및 배포","시나리오 선택","SERVER","READY","대상별 진행 현황","PARTIAL_FAILED","필수 선행 단계가 아니");});
+            assertThat(prepared.selected().units()).anySatisfy(unit->{assertThat(unit.location().path("section").asString()).isEqualTo("모델 서버 배포 절차 개요");assertThat(unit.body()).contains("선택에 추가","설정 및 배포","시나리오 선택","SERVER","READY","대상별 진행 현황","PARTIAL_FAILED","필수 선행 단계가 아니");});
             assertThat(prepared.outcome().stages()).hasSizeBetween(1,2);
             String demoQuestion="데모 진행방법과 모드별 동작원리를 알려줘";
             var demoPlan=new Stage5QueryContractTest().plan(demoQuestion,"{\"needs\":[{\"intent\":\"demoHowto\",\"subject\":null,\"request\":\"데모 진행방법과 모드별 동작원리를 알려줘\"}]}",scope.perm());

@@ -34,12 +34,12 @@ import java.util.*;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
-/** HTTP 원문부터 저장 직전 답변까지 연결하며 모델은 의도적으로 잘못된 문장을 돌려주는 합성 double입니다. */
+/** HTTP 원문부터 저장 직전 답변까지 연결하며, 모델이 돌려준 문장은 서버가 고치거나 지우지 않고 그대로 저장됩니다. */
 class Stage6AcquisitionConsumerTest {
-    @Test void actualCaptureToSelectedComposerAndPersistedAnswerPreservesLimitsAndRejectsOverclaims() throws Exception {verifyAcquisition(false);}
-    @Test void knownEmptyQueryNeedsNeitherBusinessToolDescriptionNorAModelAndNeverProvesNoError() throws Exception {verifyAcquisition(true);}
+    @Test void actualCaptureToSelectedComposerAndPersistedAnswerPreservesLimitsAndTheModelAnswer() throws Exception {verifyAcquisition(false);}
+    @Test void knownEmptyQueryIsAlsoAnsweredByTheModel() throws Exception {verifyAcquisition(true);}
     @Test void separateDocumentHowtoSurvivesPartialLogs() throws Exception {verifyAcquisition(false,true,false);}
-    @Test void anotherClauseCannotCertifyWholeCoverage() throws Exception {verifyAcquisition(false,false,true);}
+    @Test void combinedClausesAreDeliveredAsWritten() throws Exception {verifyAcquisition(false,false,true);}
     private void verifyAcquisition(boolean empty) throws Exception {verifyAcquisition(empty,false,false);}
     private void verifyAcquisition(boolean empty,boolean separateDocument,boolean combinedRow) throws Exception {
         Instant now=Instant.parse("2026-11-26T00:00:00Z"),at=Instant.parse("2026-11-25T14:59:59Z");
@@ -85,9 +85,9 @@ class Stage6AcquisitionConsumerTest {
             if(separateDocument)intents.add(new ClassificationIntent("errorHowto","오류 원인 확인 방법",List.of(),false,ClassificationIntent.PeriodRequirement.NONE,TaskType.KNOWLEDGE_QUERY,true,false,null,List.of(docKey),"오류 원인 확인 방법",false));
             var builder=new WorkflowPlanBuilder(registry,intents);
             var outcome=new WorkflowOutcome(List.of(new WorkflowOutcome.Stage("call-1",raw,true,empty?0:500)),List.of(),raw.evidence(),new ResultSourceDeps(List.of(),List.of()),List.of(),List.of(raw.toolExecutionId()),Optional.empty());
-            var captured=new ArrayList<String>();var rawBodies=new ArrayList<String>();var beforeChecks=new ArrayList<GroundedAnswer>();
+            var captured=new ArrayList<String>();var rawBodies=new ArrayList<String>();
             var fitted=new HashMap<String,List<EvidenceUnit>>();
-            var diagnostics=new ArrayList<LlmDiagnostic>();var policy=TokenBudgetPolicy.current();var expiry=new ExpiryCheckpoint();
+            var policy=TokenBudgetPolicy.current();var expiry=new ExpiryCheckpoint();
             InferenceClient inference=new InferenceClient() {
                 public ChatOutcome chat(CallType type,List<ChatMessage> messages,int max){throw new AssertionError();}
                 public ChatOutcome chat(CallType type,List<ChatMessage> messages,int max,CancellationToken token,StructuredOutput schema){
@@ -98,14 +98,12 @@ class Stage6AcquisitionConsumerTest {
                     if(combinedRow){rows.add(Map.of("text",negative,"factIds",List.of("e"+log)));rows.add(Map.of("text",condition,"factIds",List.of("e"+log)));}
                     if(separateDocument){assertThat(doc).isPositive();rows.add(Map.of("text",guide,"factIds",List.of("e"+doc)));rows.add(Map.of("text",falseCause,"factIds",List.of("e"+doc)));}
                     String content=SchemaContracts.JSON.writeValueAsString(Map.of("sentences",rows));rawBodies.add(content);
-                    var checked=new FactCheck(language).check(content,units,List.of());beforeChecks.add(checked);
-                    assertThat(checked.sentences()).as("충분성 제한 전 실제 FactCheck 통과").hasSize(rows.size());
                     return new Completed(content,"stop",100,content.length(),Duration.ZERO,100);
                 }
                 public List<float[]> embed(List<String> values){throw new AssertionError("실제 모델·embedding 호출 금지");}
             };
-            LlmCallObserver observer=new LlmCallObserver(){public Scope open(String j,CallType t,List<ChatMessage> m){return ()->{};}public void diagnostic(String j,CallType t,LlmDiagnostic reason){diagnostics.add(reason);}};
-            var composer=new ComposerService(inference,new PromptReducer(m->100,policy),policy,String::length,expiry,observer,a->{},"안내",language);
+            LlmCallObserver observer=LlmCallObserver.NONE;
+            var composer=new ComposerService(inference,new PromptReducer(m->100,policy),policy,String::length,expiry,observer,a->{},"안내");
             var location=new DocumentLocation("fixture",docKey,"a".repeat(64),"원인 확인 안내",1,2);
             String docBody=guide+"\n"+falseCause;
             var child=new DocumentCorpus.Child(UUID.nameUUIDFromBytes("child".getBytes(StandardCharsets.UTF_8)),1,location,"원인 확인 안내",docBody,List.of(),new float[]{1});
@@ -123,16 +121,19 @@ class Stage6AcquisitionConsumerTest {
             var messages=mock(MessageRepository.class);when(messages.updateResolvedTimeWindow(any(),anyString(),anyString(),any())).thenReturn(true);
             var adapter=new WorkflowExecutionAdapter(registry,builder,executor,mock(WorkflowResourceResolverFactory.class),new TimeWindowResolver(),messages,expiry,new ContentSanitizer(),new TerminalOutcomeAssembler(),new ConversationSummaryBuilder(),new EvidenceAssembler(),mock(AuditRecorder.class),Optional.of(composer),new LogSummarizer(),Optional.empty(),Optional.of(grounding));
             var terminal=adapter.execute(job);var payload=SchemaContracts.JSON.valueToTree(terminal.resultPayload());String answer=payload.path("answer").path("text").asString();
-            if(separateDocument||combinedRow)System.out.println("STAGE6_CLAIM_CLOSURE_FINAL="+SchemaContracts.JSON.writeValueAsString(Map.of("mode",separateDocument?"document":"combined","raw",rawBodies,"checkedBefore",beforeChecks,"selected",fitted.get(captured.getFirst()),"answer",payload.path("answer"),"coverage",payload.path("coverage"),"persistedAnswer",terminal.commitData().orElseThrow().assistantMessage().orElseThrow().contentMasked(),"snapshot",terminal.commitData().orElseThrow().snapshot().orElseThrow())));
-            if(empty){assertThat(captured).isEmpty();assertThat(answer).contains("로그 조회","0건").doesNotContain("오류 없음");}
-            else {assertThat(captured).hasSize(1);assertThat(captured.getFirst()).contains("sourceCoverage","SAME_TIMESTAMP_SATURATION","RETENTION_UNKNOWN","unverifiedRanges",useful);assertThat(answer).contains(useful);if(!separateDocument&&!combinedRow)assertThat(diagnostics.stream().filter(d->d==LlmDiagnostic.ACQUISITION_CLAIM_UNVERIFIED).count()).isEqualTo(2);}
+            if(separateDocument||combinedRow)System.out.println("STAGE6_CLAIM_CLOSURE_FINAL="+SchemaContracts.JSON.writeValueAsString(Map.of("mode",separateDocument?"document":"combined","raw",rawBodies,"selected",fitted.get(captured.getFirst()),"answer",payload.path("answer"),"coverage",payload.path("coverage"),"persistedAnswer",terminal.commitData().orElseThrow().assistantMessage().orElseThrow().contentMasked(),"snapshot",terminal.commitData().orElseThrow().snapshot().orElseThrow())));
+            assertThat(captured).hasSize(1);
+            if(!empty)assertThat(captured.getFirst()).contains("sourceCoverage","SAME_TIMESTAMP_SATURATION","RETENTION_UNKNOWN","unverifiedRanges",useful);
+            var written=new ArrayList<String>();SchemaContracts.JSON.readTree(rawBodies.getFirst()).path("sentences").forEach(row->written.add(row.path("text").asString()));
+            var delivered=new ArrayList<String>();payload.path("answer").path("sentences").forEach(row->delivered.add(row.path("text").asString()));
+            assertThat(delivered).as("모델 문장을 고치거나 지우지 않고 전달").isEqualTo(written);assertThat(answer).contains(useful,falseCause);
             if(separateDocument){
                 var units=fitted.get(captured.getFirst());int doc=java.util.stream.IntStream.range(0,units.size()).filter(i->units.get(i).sourceType().equals("DOCUMENT")).findFirst().orElseThrow()+1;
                 assertThat(answer).contains(guide);assertThat(payload.path("answer").path("sentences")).anySatisfy(row->{assertThat(row.path("text").asString()).isEqualTo(guide);assertThat(row.path("citations")).isEqualTo(SchemaContracts.JSON.valueToTree(List.of(doc)));});
-                assertThat(payload.path("coverage")).anySatisfy(row->{assertThat(row.path("requirement").path("intent").asString()).isEqualTo("errorHowto");assertThat(row.path("requirement").path("factNumbers")).isEqualTo(SchemaContracts.JSON.valueToTree(List.of(doc)));assertThat(row.path("requirement").path("sentenceIndexes")).isNotEmpty();});
+                assertThat(payload.path("coverage")).anySatisfy(row->{assertThat(row.path("requirement").path("intent").asString()).isEqualTo("errorHowto");assertThat(row.path("requirement").path("factNumbers")).isEqualTo(SchemaContracts.JSON.valueToTree(List.of(doc)));});
             }
-            if(combinedRow){assertThat(answer).doesNotContain(combined,falseComplete,condition).contains(negative);}
-            assertThat(answer).doesNotContain(falseComplete,falseCause);assertThat(terminal.resultStatus()).isEqualTo(empty?ResultStatus.EMPTY:ResultStatus.PARTIAL);
+            if(combinedRow){assertThat(answer).contains(combined,negative,condition);}
+            assertThat(terminal.resultStatus()).isEqualTo(empty?ResultStatus.EMPTY:ResultStatus.PARTIAL);
             assertThat(payload.path("toolSummary").get(0).path("retentionMeta").path("sourceCoverage")).hasSize(1);
             var commit=terminal.commitData().orElseThrow();assertThat(commit.assistantMessage().orElseThrow().contentMasked()).isEqualTo(answer);
             assertThat(commit.snapshot().orElseThrow().evidence()).anySatisfy(unit->assertThat(unit.path("retentionMeta").path("sourceCoverage")).hasSize(1));

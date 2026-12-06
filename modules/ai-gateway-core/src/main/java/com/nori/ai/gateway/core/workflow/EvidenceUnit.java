@@ -23,13 +23,5 @@ public record EvidenceUnit(String sourceType,String parentKey,JsonNode location,
     }
     public EvidenceUnit withValues(JsonNode value){return new EvidenceUnit(sourceType,parentKey,location,header,body,permissions,status,observedAt,missingFields,retentionMeta,warnings,childLocations,value,stepId);}
     public EvidenceUnit withStepId(String value){return new EvidenceUnit(sourceType,parentKey,location,header,body,permissions,status,observedAt,missingFields,retentionMeta,warnings,childLocations,values,value);}
-    /** 서버가 계획의 대상·조회 인자·원천 식별자를 함께 대조한 업무 하위 근거입니다. */
-    public boolean boundToBusinessTarget(String subject) {
-        if(subject==null||!"SYSTEM".equals(sourceType)||values==null||observedAt==null||stepId==null)return false;
-        String ref=location.path("ref").asString("");
-        return location.path("boundSubjectKind").asString().equals("EQP")&&location.path("boundSubject").asString().equals(subject)
-            &&values.path("eqpId").asString("").equals(subject)&&observedAt.equals(location.path("observedAt").asString())
-            &&(ref.equals(subject)||ref.startsWith(subject+":"));
-    }
     @Override public String toString(){return "EvidenceUnit[보호됨]";}
 }

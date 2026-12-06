@@ -42,14 +42,8 @@ public class WorkflowExecutionConfiguration {
     @Bean @org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(name="ai.gateway.inference.mode",havingValue="enabled")
     com.nori.ai.gateway.core.llm.ComposerService composerService(InferenceClient inference,com.nori.ai.gateway.core.budget.PromptReducer reducer,com.nori.ai.gateway.core.budget.TokenBudgetPolicy policy,
             com.nori.ai.gateway.integration.tokenizer.HfTokenizerCounter tokenizer,ExpiryCheckpoint expiry,java.util.Optional<com.nori.ai.gateway.core.llm.LlmCallObserver> observer,
-            com.nori.ai.gateway.core.llm.LlmCallAudit audit,com.nori.ai.gateway.core.knowledge.SearchLanguage language,org.springframework.core.env.Environment environment,com.nori.ai.gateway.core.knowledge.SearchSettings search,com.nori.ai.gateway.app.config.GatewaySystemsProperties systems){
-        var presentations=new java.util.HashMap<com.nori.ai.gateway.core.scope.OwnerSystem,com.nori.ai.gateway.core.llm.ComposerService.Presentation>();
-        systems.systems().forEach((id,system)->{
-            var descriptions=new java.util.HashMap<String,String>();system.tools().forEach(tool->descriptions.put(tool.id(),tool.description()));
-            var tableTools=new java.util.HashSet<String>();system.intents().stream().filter(com.nori.ai.gateway.core.llm.ClassificationIntent::answerTable).forEach(intent->tableTools.addAll(intent.toolIds()));
-            presentations.put(com.nori.ai.gateway.core.scope.OwnerSystem.valueOf(id),new com.nori.ai.gateway.core.llm.ComposerService.Presentation(descriptions,tableTools));
-        });
-        return new com.nori.ai.gateway.core.llm.ComposerService(inference,reducer,policy,tokenizer::countText,expiry,observer.orElse(com.nori.ai.gateway.core.llm.LlmCallObserver.NONE),audit,prompt(COMPOSE_PROMPT),language,configurationFingerprint(environment,search,systems),presentations);
+            com.nori.ai.gateway.core.llm.LlmCallAudit audit,org.springframework.core.env.Environment environment,com.nori.ai.gateway.core.knowledge.SearchSettings search,com.nori.ai.gateway.app.config.GatewaySystemsProperties systems){
+        return new com.nori.ai.gateway.core.llm.ComposerService(inference,reducer,policy,tokenizer::countText,expiry,observer.orElse(com.nori.ai.gateway.core.llm.LlmCallObserver.NONE),audit,prompt(COMPOSE_PROMPT),configurationFingerprint(environment,search,systems));
     }
     private static String configurationFingerprint(org.springframework.core.env.Environment environment,com.nori.ai.gateway.core.knowledge.SearchSettings search,com.nori.ai.gateway.app.config.GatewaySystemsProperties systems) {
         var settings=com.nori.ai.gateway.integration.inference.LlmSettings.load(environment);
@@ -60,7 +54,7 @@ public class WorkflowExecutionConfiguration {
         values.put("evidenceTokens",settings.evidenceTokens());values.put("requestTimeout",settings.requestTimeout().toString());values.put("prompt",prompt(COMPOSE_PROMPT));values.put("mask","mask-v1");
         values.put("groundedPrompt",prompt(com.nori.ai.gateway.core.llm.GroundedFacts.PROMPT_PATH));
         values.put("groundedSchema",SchemaContracts.parse(com.nori.ai.gateway.core.llm.GroundedFacts.output(1).schema()));
-        values.put("historyClassification",com.nori.ai.gateway.core.llm.CitedHistoryContext.INSTRUCTION);values.put("groundedAnswerShape",com.nori.ai.gateway.core.llm.QuestionAnswerShape.contract());
+        values.put("historyClassification",com.nori.ai.gateway.core.llm.CitedHistoryContext.INSTRUCTION);
         values.put("search",search);var sources=new java.util.TreeMap<String,Object>();systems.systems().forEach((id,system)->sources.put(id,java.util.Map.of("tools",system.tools(),"documents",system.documents(),"apps",system.apps(),"traces",system.traces(),"repositories",system.repositories(),"glossary",system.glossary(),"intents",system.intents())));values.put("systems",sources);
         return com.nori.ai.gateway.core.result.AnswerSnapshot.sha(SchemaContracts.canonicalize(SchemaContracts.JSON.writeValueAsString(values)));
     }

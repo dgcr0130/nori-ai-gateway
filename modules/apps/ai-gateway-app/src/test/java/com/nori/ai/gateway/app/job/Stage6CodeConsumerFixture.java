@@ -45,7 +45,7 @@ final class Stage6CodeConsumerFixture {
             public List<float[]> embed(List<String> values){throw new AssertionError();}
         };
         try(var language=new MemoryDocumentKeywordIndex()) {
-            var composer=new ComposerService(inference,new PromptReducer(m->100,policy),policy,String::length,expiry,LlmCallObserver.NONE,a->{},"안내",language);
+            var composer=new ComposerService(inference,new PromptReducer(m->100,policy),policy,String::length,expiry,LlmCallObserver.NONE,a->{},"안내");
             var inputs=new GroundingInputs(systems,registry,sanitizer,Map.of("nori-tc-gateway","22"));
             var grounding=new WorkflowGrounding((s,q,t,p)->{throw new AssertionError();},language,SearchSettings.defaults(),new EvidenceSelection(String::length,policy.evidenceTokens()),inputs,Clock.systemUTC(),expiry,(j,u,h)->composer.fitsGrounded(j,u,h));
             var executor=mock(com.nori.ai.gateway.core.workflow.WorkflowExecutor.class);when(executor.run(any(),any(),any(),any())).thenReturn(outcome);

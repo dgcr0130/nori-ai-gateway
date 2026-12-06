@@ -146,7 +146,7 @@ class Stage4ActualResponseTest {
                 public List<float[]> embed(List<String> inputs){return liveInference.embed(inputs);}
             }:liveInference;
             var expiry=new ExpiryCheckpoint();var sanitizer=new ContentSanitizer();
-            var composer=new ComposerService(inference,new PromptReducer(counter,policy),policy,tokenizer::countText,expiry,LlmCallObserver.NONE,a->{},"일반 도움말",language);
+            var composer=new ComposerService(inference,new PromptReducer(counter,policy),policy,tokenizer::countText,expiry,LlmCallObserver.NONE,a->{},"일반 도움말");
             save("runtime.json",Map.of("model",settings.generationModel(),"baseUrl",settings.baseUrl(),"tokenizerSha256",settings.tokenCounting().sha256(),"policy",policy,"intents",intents,"root",root.toString()));
             var cases=SchemaContracts.JSON.readTree(Files.readString(Path.of(System.getenv("AIGW_STAGE4_CASES"))));
             var results=new ArrayList<Object>();

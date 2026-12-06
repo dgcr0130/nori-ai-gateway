@@ -37,7 +37,7 @@ class BusinessGroundingContractTest {
         var unit=prepared.selected().units().getFirst();
         var answer=new GroundedAnswer("ANSWER","CLN_001 OFFLINE[1]",List.of(new GroundedAnswer.Citation(1,null,"SYSTEM",unit.location(),"연결상태")),List.of(new GroundedAnswer.Sentence("CLN_001 OFFLINE",List.of(1))));
         var composer=mock(ComposerService.class);when(composer.groundedQuestionFits(any())).thenReturn(true);when(composer.configurationSha256()).thenReturn("a".repeat(64));
-        when(composer.compose(any(),any())).thenReturn(new ComposerService.Result(ComposerOutcome.COMPOSED,Optional.of(answer.text()),1,0,0,List.of(),Optional.of(answer)));
+        when(composer.compose(any(),any())).thenReturn(new ComposerService.Result(ComposerOutcome.COMPOSED,Optional.of(answer.text()),1,List.of(),Optional.of(answer)));
         var builder=mock(WorkflowPlanBuilder.class);when(builder.definition(any())).thenReturn(plan.definition());when(builder.build(any(),any(),any(),any())).thenReturn(plan);
         var executor=mock(com.nori.ai.gateway.core.workflow.WorkflowExecutor.class);when(executor.run(any(),any(),any(),any())).thenReturn(f.outcome());
         var adapter=new WorkflowExecutionAdapter(f.registry(),builder,executor,mock(WorkflowResourceResolverFactory.class),new TimeWindowResolver(),mock(MessageRepository.class),new ExpiryCheckpoint(),new ContentSanitizer(),new TerminalOutcomeAssembler(),new ConversationSummaryBuilder(),new EvidenceAssembler(),mock(AuditRecorder.class),Optional.of(composer),new LogSummarizer(),Optional.empty(),Optional.of(f.grounding()));
@@ -161,13 +161,13 @@ class BusinessGroundingContractTest {
         var composer=mock(ComposerService.class);when(composer.groundedQuestionFits(any())).thenReturn(true);
         when(composer.configurationSha256()).thenReturn("a".repeat(64));
         var unit=prepared.selected().units().getFirst();var answer=new GroundedAnswer("ANSWER","[모델 정의][1]",List.of(new GroundedAnswer.Citation(1,null,"SYSTEM",unit.location(),"모델 정의")),List.of(new GroundedAnswer.Sentence("[모델 정의]",List.of(1))));
-        when(composer.compose(any(),any())).thenReturn(new ComposerService.Result(ComposerOutcome.COMPOSED,Optional.of(answer.text()),1,0,0,List.of(),Optional.of(answer)));
+        when(composer.compose(any(),any())).thenReturn(new ComposerService.Result(ComposerOutcome.COMPOSED,Optional.of(answer.text()),1,List.of(),Optional.of(answer)));
         var builder=mock(WorkflowPlanBuilder.class);when(builder.definition(f.job())).thenReturn(f.plan().definition());when(builder.build(any(),any(),any(),any())).thenReturn(f.plan());
         var executor=mock(com.nori.ai.gateway.core.workflow.WorkflowExecutor.class);when(executor.run(any(),any(),any(),any())).thenReturn(f.outcome());
         var adapter=new WorkflowExecutionAdapter(f.registry(),builder,executor,mock(WorkflowResourceResolverFactory.class),new TimeWindowResolver(),mock(MessageRepository.class),new ExpiryCheckpoint(),new ContentSanitizer(),new TerminalOutcomeAssembler(),new ConversationSummaryBuilder(),new EvidenceAssembler(),mock(AuditRecorder.class),Optional.of(composer),new LogSummarizer(),Optional.empty(),Optional.of(f.grounding()));
         var terminal=adapter.execute(f.job());assertThat(terminal.resultStatus()).isEqualTo(ResultStatus.PARTIAL);assertThat(terminal.jobStatus()).isEqualTo(JobStatus.PARTIAL);
         assertThat(terminal.resultPayload().get("missingFields")).isEqualTo(List.of("truncatedItems"));
         assertThat(SchemaContracts.JSON.valueToTree(terminal.resultPayload().get("answer")).path("kind").asString()).isEqualTo("ANSWER");var captured=org.mockito.ArgumentCaptor.forClass(ComposerService.Input.class);verify(composer).compose(any(),captured.capture());
-        assertThat(captured.getValue().businessTargets()).containsExactly("CLN_001");
+        assertThat(captured.getValue().selectedData()).isPresent();
     }
 }
