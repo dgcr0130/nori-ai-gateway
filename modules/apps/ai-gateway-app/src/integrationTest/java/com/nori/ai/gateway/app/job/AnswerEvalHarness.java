@@ -25,6 +25,8 @@ import tools.jackson.databind.node.*;
  */
 abstract class AnswerEvalHarness extends LlmStubSupport {
     static final int OUTPUT_VERSION=1;
+    /** 본인 조회 녹화가 없는 질문을 접수하는 요청자입니다(LlmStubSupport 기본 요청자와 같음). */
+    static final String DEFAULT_ACTOR="actor";
     /** 녹화 결과로 재생하는 도구 종류입니다. 문서 검색(KNOWLEDGE)은 녹화 색인으로 다시 계산합니다. */
     static final Set<ToolKind> REPLAYED=EnumSet.of(ToolKind.BUSINESS,ToolKind.LOG,ToolKind.TRACE,ToolKind.GIT);
     /** 평가 세트 한 행입니다. row는 출력에 그대로 싣는 원문이고, history는 같은 대화에서 먼저 보낸 질문입니다. */
@@ -65,8 +67,8 @@ abstract class AnswerEvalHarness extends LlmStubSupport {
     }
     /** 추론 서버 주소를 정합니다. 운영 측정은 설정 파일 값을 그대로 두고, 자체 시험은 로컬 대역으로 바꿉니다. */
     protected abstract void inferenceEndpoints(Map<String,Object> properties);
-    /** 대화 차례 하나를 무장 없이 접수합니다. 자체 시험은 추론 서버 대역이 고정 응답을 HTTP로 돌려주고, 운영 측정은 실제 추론 서버로 보냅니다. */
-    protected abstract JobAdmissionService.Accepted admit(EvalQuestion question,int turn,String key,String text,Map<String,Object> fields,String conversation);
+    /** 대화 차례 하나를 actor 요청자로 무장 없이 접수합니다. 자체 시험은 추론 서버 대역이 고정 응답을 HTTP로 돌려주고, 운영 측정은 실제 추론 서버로 보냅니다. */
+    protected abstract JobAdmissionService.Accepted admit(EvalQuestion question,int turn,String actor,String key,String text,Map<String,Object> fields,String conversation);
     /**
      * 무장 고정 응답(ScriptedChatTransport)은 profile 추론에서 쓸 수 없습니다. profile 추론은 호출마다 실행권 handle의 실제 HTTP 송신 여부를 감사 metadata.sent로 남기는데,
      * 고정 응답 전송은 HTTP 없이 Completed를 돌려주므로 metadata.sent=false와 시도 sent=true가 어긋나 LLM_CALL 감사가 callBinding으로 거절되고 Job이 CONTRACT_INVALID로 끝납니다.
@@ -136,8 +138,9 @@ abstract class AnswerEvalHarness extends LlmStubSupport {
             if(value.turns().size()!=texts.size())throw new IllegalArgumentException("녹화 대화 수가 평가 질문과 다릅니다: "+question.id());
             for(int i=0;i<texts.size();i++)if(!value.turns().get(i).question().equals(texts.get(i)))throw new IllegalArgumentException("녹화 대화 질문이 평가 질문과 다릅니다: "+question.id()+"#"+i);
         });
+        String actor=recording.map(this::recordedActor).orElse(DEFAULT_ACTOR);
         var line=SchemaContracts.JSON.createObjectNode();line.put("outputVersion",OUTPUT_VERSION).put("id",question.id());line.set("eval",question.row().deepCopy());
-        line.put("recorded",recording.isPresent()).put("corpusSeeded",corpus!=null);line.set("permissions",SchemaContracts.JSON.valueToTree(new TreeSet<>(perms)));line.set("excludedIntents",SchemaContracts.JSON.valueToTree(excludedIntents()));
+        line.put("recorded",recording.isPresent()).put("corpusSeeded",corpus!=null).put("actor",actor);line.set("permissions",SchemaContracts.JSON.valueToTree(new TreeSet<>(perms)));line.set("excludedIntents",SchemaContracts.JSON.valueToTree(excludedIntents()));
         var turns=line.putArray("turns");String conversation=null;boolean complete=true;
         for(int i=0;i<texts.size();i++) {
             int index=i;boolean last=index==texts.size()-1;var recorded=recording.map(value->value.turns().get(index));
@@ -150,7 +153,7 @@ abstract class AnswerEvalHarness extends LlmStubSupport {
             // 재생기는 업무·로그·트레이스·Git 실행만 받으므로 그 녹화 실행만 결속합니다. 다른 종류의 녹화 실행은 출력의 도구 호출로 비교합니다.
             replay.begin(recorded.map(AnswerEvalRecording.Turn::calls).orElse(List.of()).stream().filter(call->REPLAYED.contains(kind(call.capabilityId()))).toList());
             JobAdmissionService.Accepted job;
-            try{job=admit(question,i,"answer-eval-"+question.id()+"-"+i+"-"+UUID.randomUUID(),texts.get(i),fields,conversation);awaitTerminal(job.jobId());}
+            try{job=admit(question,i,actor,"answer-eval-"+question.id()+"-"+i+"-"+UUID.randomUUID(),texts.get(i),fields,conversation);awaitTerminal(job.jobId());}
             catch(Exception|AssertionError failure){try{replay.end();}catch(RuntimeException cleanup){failure.addSuppressed(cleanup);}throw failure;}
             var replayed=replay.end();conversation=job.conversationId();
             var turn=turn(job,texts.get(i),zone,reference,source,refs,replayed);complete&=turn.path("replayComplete").asBoolean();turns.add(turn);
@@ -247,6 +250,24 @@ abstract class AnswerEvalHarness extends LlmStubSupport {
     /** 그 Job이 기록한 도구 실행 행을 기록 시각 순서로 읽습니다. 같은 도구를 병렬로 여러 번 부른 경우 계획 단계와의 짝은 이 순서를 따릅니다. */
     private List<Map<String,Object>> executions(String jobId) {
         return jdbc().sql("SELECT id,capability_id,status,payload::text AS payload FROM gw.tool_execution WHERE job_id=:job ORDER BY created_at,id").param("job",jobId).query().listOfRows();
+    }
+    /**
+     * 녹화한 대화의 요청자입니다. 본인 조회 도구는 요청 Job의 sub를 결과 subject로 돌려주고 근거 변환은 둘이 같아야 받으므로(GroundingInputs),
+     * 녹화된 본인 조회 결과가 있으면 그 subject로 접수합니다. 본인 조회 녹화가 없으면 결속할 요청자가 없어 기본 요청자를 씁니다.
+     */
+    private String recordedActor(AnswerEvalRecording.Question recording) {
+        var registry=context.getBean(CapabilityRegistry.class);var subjects=new TreeSet<String>();
+        for(var turn:recording.turns())for(var call:turn.calls()) {
+            var manifest=registry.find(call.capabilityId()).orElseThrow(()->new IllegalStateException("등록되지 않은 도구입니다: "+call.capabilityId()));
+            if(!manifest.authenticatedSelfRead())continue;
+            for(var block:call.payload().path("result").path("blocks"))for(var item:block.path("content").path("items")) {
+                var subject=item.path("values").path("subject");
+                if(!subject.isString()||subject.asString().isBlank())throw new IllegalArgumentException("녹화 본인 조회 결과에 subject가 없습니다: "+recording.id());
+                subjects.add(subject.asString());
+            }
+        }
+        if(subjects.size()>1)throw new IllegalArgumentException("녹화 본인 조회 결과의 요청자가 하나가 아닙니다: "+recording.id()+" "+subjects);
+        return subjects.isEmpty()?DEFAULT_ACTOR:subjects.first();
     }
     private ToolKind kind(String capability) {
         return context.getBean(CapabilityRegistry.class).find(capability).orElseThrow(()->new IllegalStateException("등록되지 않은 도구입니다: "+capability)).toolKind();
