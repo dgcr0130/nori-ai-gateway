@@ -9,6 +9,7 @@ import com.nori.ai.gateway.core.result.GroundedAnswer;
 import com.nori.ai.gateway.core.workflow.*;
 import java.util.*;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 import static com.nori.ai.gateway.core.llm.LlmTestSupport.*;
 import static org.assertj.core.api.Assertions.*;
 
@@ -78,10 +79,9 @@ class GroundedCompositionTest {
     static EvidenceUnit unit(String body,String tool,String status) {
         return new EvidenceUnit("SYSTEM",null,SchemaContracts.JSON.createObjectNode().put("toolId",tool).put("ref","CLN_001").put("observedAt","2026-11-24T01:37:32.987Z"),"",body,List.of("READ"),status,"2026-11-24T01:37:32.987Z",List.of(),SchemaContracts.JSON.createObjectNode(),List.of(),List.of());
     }
-    static EvidenceUnit git(String path,String text) {
-        var body=SchemaContracts.JSON.createObjectNode().put("codeRefKind","CURRENT_APPROVED_REF").put("deployedSourceCommit","UNKNOWN").put("text",text);
-        return new EvidenceUnit("GIT",null,SchemaContracts.JSON.createObjectNode().put("path",path).put("ref","main").put("sourceRepo","nori-tc-gateway"),"",
-            SchemaContracts.JSON.writeValueAsString(body),List.of("AI_CODE_READ"),"SUCCESS","2026-11-24T01:37:32Z",List.of(),SchemaContracts.JSON.createObjectNode(),List.of(),List.of());
+    static EvidenceUnit git(JsonNode location,String body) {
+        return new EvidenceUnit("GIT",null,location,"",body,List.of("AI_CODE_READ"),"SUCCESS","2026-11-24T01:37:32Z",
+            List.of(),SchemaContracts.JSON.createObjectNode(),List.of(),List.of());
     }
     static ComposerService.Input input(String question,List<EvidenceUnit> units,Optional<ClassificationService.HistoryPair> history) {
         return new ComposerService.Input(List.of(),List.of(),"",List.of(),question,List.of(),Optional.of(EvidenceSelection.json(units)),history);
@@ -134,12 +134,43 @@ class GroundedCompositionTest {
         assertThat(fact.path("header").asString()).isEqualTo("운영 안내");assertThat(fact.path("missingFields")).isEqualTo(SchemaContracts.JSON.valueToTree(List.of("section")));
     }
     @Test void codeFactsCarryRepositoryAndFilePathSoSnippetOwnersAreKnown() {
-        var code=git("gateway/adapter/tc-gateway-db-adapter/src/main/java/com/nori/tc/gateway/adapters/db/GatewayEquipmentService.java"," * <p>- EquipmentContextProfileProvider: 설비 프로파일 조회</p>\n");
+        String path="gateway/adapter/tc-gateway-db-adapter/src/main/java/com/nori/tc/gateway/adapters/db/GatewayEquipmentService.java";
+        String snippet=" * <p>- EquipmentContextProfileProvider: 설비 프로파일 조회</p>\n * \"설비\"\n";
+        var location=SchemaContracts.JSON.createObjectNode().put("sourceRepo","nori-tc-gateway").put("path",path).put("ref","main");
+        var metadata=SchemaContracts.JSON.createObjectNode().put("codeRefKind","CURRENT_APPROVED_REF").put("deployedSourceCommit","UNKNOWN")
+            .put("startLine",17).put("endLine",18).put("truncated",true);
+        metadata.putArray("remainingContext").add("all callers");
+        var code=git(location,metadata.deepCopy().put("text",snippet).toString());
         compose(rows(),List.of(code));var fact=SchemaContracts.JSON.readTree(sent.getFirst().getLast().content()).path("facts").get(0);
-        assertThat(fact.propertyNames()).containsExactlyInAnyOrder("id","sourceType","status","observedAt","missingFields","retentionMeta","warnings","sourceRepo","path","text");
+        assertThat(fact.propertyNames()).containsExactlyInAnyOrder("id","sourceType","status","observedAt","missingFields","retentionMeta","warnings","sourceRepo","path","ref","text","codeMeta");
         assertThat(fact.path("sourceRepo").asString()).isEqualTo("nori-tc-gateway");
-        assertThat(fact.path("path").asString()).isEqualTo("gateway/adapter/tc-gateway-db-adapter/src/main/java/com/nori/tc/gateway/adapters/db/GatewayEquipmentService.java");
-        assertThat(fact.path("text").asString()).isEqualTo(code.body());
+        assertThat(fact.path("path").asString()).isEqualTo(path);
+        assertThat(fact.path("ref").asString()).isEqualTo("main");
+        assertThat(fact.path("text").asString()).isEqualTo(snippet);
+        assertThat(fact.path("codeMeta")).isEqualTo(metadata);
+    }
+    @Test void codeFactHasAnEmptyMetadataObjectWhenOnlyTextIsAvailable() {
+        var location=SchemaContracts.JSON.createObjectNode().put("sourceRepo","nori-tc-gateway").put("path","gateway/A.java").put("ref","main");
+        var code=git(location,"{\"text\":\"\"}");
+        var fact=SchemaContracts.JSON.readTree(GroundedFacts.data("코드",List.of(code),Optional.empty())).path("facts").get(0);
+        assertThat(fact.path("text")).isEqualTo(SchemaContracts.JSON.valueToTree(""));
+        assertThat(fact.path("codeMeta")).isEqualTo(SchemaContracts.JSON.createObjectNode());
+    }
+    @Test void codeFactRequiresANonEmptyStringRef() {
+        var missing=SchemaContracts.JSON.createObjectNode().put("sourceRepo","nori-tc-gateway").put("path","gateway/A.java");
+        for(var location:List.of(missing,missing.deepCopy().put("ref",""),missing.deepCopy().put("ref",1))) {
+            var code=git(location,"{\"text\":\"코드\"}");
+            assertThatIllegalStateException().isThrownBy(()->GroundedFacts.data("코드",List.of(code),Optional.empty()))
+                .withMessageContaining("ref");
+        }
+    }
+    @Test void codeFactRequiresAJsonObjectWithStringText() {
+        var location=SchemaContracts.JSON.createObjectNode().put("sourceRepo","nori-tc-gateway").put("path","gateway/A.java").put("ref","main");
+        for(String body:List.of("[]","{","{}","{\"text\":0}")) {
+            var code=git(location,body);
+            assertThatIllegalStateException().isThrownBy(()->GroundedFacts.data("코드",List.of(code),Optional.empty()))
+                .withMessageContaining("body");
+        }
     }
     @Test void structuredOutputBoundsAndFactIdsEnumAreBoundToThisRequest() {
         compose(rows(),List.of(unit("CLN_001 OFFLINE","asset.snapshot","SUCCESS"),unit("CLN_001 DOWN","asset.snapshot","SUCCESS")));
