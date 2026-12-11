@@ -19,8 +19,8 @@ import static org.assertj.core.api.Assertions.*;
 @EnabledIfEnvironmentVariable(named="AIGW_ANSWER_EVAL_SET",matches=".+")
 class AnswerEvalMeasurementTest extends AnswerEvalHarness {
     @Override protected void inferenceEndpoints(Map<String,Object> properties){}
-    @Override protected JobAdmissionService.Accepted admit(EvalQuestion question,int turn,String key,String text,Map<String,Object> fields,String conversation) {
-        return admitUnarmed(key,text,fields,conversation);
+    @Override protected JobAdmissionService.Accepted admit(EvalQuestion question,int turn,String actor,String key,String text,Map<String,Object> fields,String conversation) {
+        return admitUnarmed(actor,key,text,fields,conversation);
     }
     private static String environment(String name) {
         String value=System.getenv(name);if(value==null||value.isBlank())throw new IllegalStateException("측정 환경 변수가 없습니다: "+name);return value;

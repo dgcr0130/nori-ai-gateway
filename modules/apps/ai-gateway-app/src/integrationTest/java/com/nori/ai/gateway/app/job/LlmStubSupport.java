@@ -85,8 +85,11 @@ abstract class LlmStubSupport extends P09QueueSupport {
         return admitUnarmed(key, question, fields, conversation);
     }
     protected JobAdmissionService.Accepted admitUnarmed(String key, String question, Map<String,Object> fields, String conversation) {
-        String delegation = registeredDlg("actor");
-        return inRequestSpan(() -> context.getBean(JobAdmissionService.class).accept(scope("actor"), new JobAdmissionService.AdmissionRequest("/v1/query", conversation, question, fields, key, delegation)));
+        return admitUnarmed("actor", key, question, fields, conversation);
+    }
+    protected JobAdmissionService.Accepted admitUnarmed(String actor, String key, String question, Map<String,Object> fields, String conversation) {
+        String delegation = registeredDlg(actor);
+        return inRequestSpan(() -> context.getBean(JobAdmissionService.class).accept(scope(actor), new JobAdmissionService.AdmissionRequest("/v1/query", conversation, question, fields, key, delegation)));
     }
     protected String terminal(JobAdmissionService.Accepted job) throws Exception {
         await(() -> !Set.of("QUEUED", "RUNNING").contains(state(job.jobId())));

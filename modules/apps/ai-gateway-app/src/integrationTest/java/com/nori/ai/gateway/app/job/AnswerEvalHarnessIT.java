@@ -56,11 +56,11 @@ class AnswerEvalHarnessIT extends AnswerEvalHarness {
             return new OllamaEndpointStub.Json(200,body.toString());
         });
     }
-    @Override protected JobAdmissionService.Accepted admit(EvalQuestion question,int turn,String key,String text,Map<String,Object> fields,String conversation) {
-        return scripted(key,text,fields,scripts.get(question.id()).get(turn),conversation);
+    @Override protected JobAdmissionService.Accepted admit(EvalQuestion question,int turn,String actor,String key,String text,Map<String,Object> fields,String conversation) {
+        return scripted(actor,key,text,fields,scripts.get(question.id()).get(turn),conversation);
     }
-    private JobAdmissionService.Accepted scripted(String key,String text,Map<String,Object> fields,List<TestHookRegistry.LlmReply> replies,String conversation) {
-        pending.clear();pending.addAll(replies);return admitUnarmed(key,text,fields,conversation);
+    private JobAdmissionService.Accepted scripted(String actor,String key,String text,Map<String,Object> fields,List<TestHookRegistry.LlmReply> replies,String conversation) {
+        pending.clear();pending.addAll(replies);return admitUnarmed(actor,key,text,fields,conversation);
     }
 
     private static Map<String,Object> row(String id,String question,List<String> history,String intent,String subject) {
@@ -93,7 +93,7 @@ class AnswerEvalHarnessIT extends AnswerEvalHarness {
         // 녹화: 표준 업무 대역의 실제 HTTP 응답으로 Job을 끝내고, 운영 녹화 절차와 같은 조인으로 실행 행과 계획 인자를 묶습니다.
         String reference=DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(OffsetDateTime.now(ZoneId.of(ZONE)).withNano(0));
         calls().responder=null;
-        var source=scripted("answer-eval-record",RECORDED,Map.of("context",Map.of("timezone",ZONE,"referenceTime",reference)),List.of(classify(intentWire("status","IMP_003")),composeFacts("IMP_003 설비 관측 자료입니다.","e1")),null);
+        var source=scripted(DEFAULT_ACTOR,"answer-eval-record",RECORDED,Map.of("context",Map.of("timezone",ZONE,"referenceTime",reference)),List.of(classify(intentWire("status","IMP_003")),composeFacts("IMP_003 설비 관측 자료입니다.","e1")),null);
         // 첫 Job은 실행 묶음을 만들며 분류 선례를 임베딩하므로 공통 15초 대기 대신 측정과 같은 revision 수명 한도로 기다립니다.
         awaitTerminal(source.jobId());assertThat(state(source.jobId())).isEqualTo("SUCCEEDED");calls().responder=replay;
         var steps=context.getBean(AnswerEvalCapture.Store.class).job(source.jobId()).plans.getLast().toolPlan().plan();
