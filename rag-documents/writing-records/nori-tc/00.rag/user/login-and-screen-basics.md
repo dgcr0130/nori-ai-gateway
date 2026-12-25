@@ -5,10 +5,10 @@
 - objectKey: `00.rag/user/login-and-screen-basics.md`
 - 구획: user `[AI_DOC_READ]`
 - 유형: 사용 절차
-- 검색 원문 SHA-256: `d2797a9c03f40c92310691305fd266d1cfd5c8dbadc887ee430046ccb07d8beb`
-- 검색 원문 줄 수: 302
-- 절 수: 18
-- 확인일: 2026-11-18 (한국 시간)
+- 검색 원문 SHA-256: `103e44c8fe2930724e4a4fec4d17096f3e7516f9c69caa1eb84a846354b80ad5`
+- 검색 원문 줄 수: 458
+- 절 수: 27
+- 확인일: 2026-12-25에 절을 추가하며 확인했다. 기존 절은 2026-11-18 (한국 시간)
 - 이 세션이 직접 조사·작성·자체검사했다. 다른 Agent 호출, 제품 변경, git add·commit·push, 업로드는 하지 않았다.
 
 ## 원천 판본
@@ -361,3 +361,129 @@ TOTAL files=2 targets=1 violations=0
 - 최종 검사: exit 0, 위반·MASK·CROSS VIOLATION 0건. 해당 절 부모 349자, 파일 자식 최대 133자·부모 최대 449자, 18절·자식 60개이다. corpus는 2/53·27절이며 targets=1이다. 다른 문서 전체의 사실 검증 완료를 뜻하지 않는다.
 - 최종 검색 원문: 302줄, SHA-256 `d2797a9c03f40c92310691305fd266d1cfd5c8dbadc887ee430046ccb07d8beb`. 직전 6건 보완 기록의 수량·SHA는 해당 회차 이력으로 보존한다.
 - 검사용 임시 파일이나 서비스는 만들지 않았으며 제품 실행·현장 권한 조회·업로드는 하지 않았다. 이번 자체검사는 메인 세션의 후속 독립 검증과 구분한다.
+
+## AI 대화 절 추가 보완 기록 (2026-12-25)
+
+- 보완 전 검색 원문: SHA-256 `d2797a9c03f40c92310691305fd266d1cfd5c8dbadc887ee430046ccb07d8beb`, 302줄. 보완 후 SHA-256 `103e44c8fe2930724e4a4fec4d17096f3e7516f9c69caa1eb84a846354b80ad5`, 458줄, 27절, 검색 조각 99개.
+- 범위: 문서 끝에 9절을 추가하고 문서 머리의 확인일을 바꿨다. 기존 절의 메타·본문·줄 위치는 그대로다. 머리의 적용은 앞선 절 추가(커밋 63814f8) 때처럼 기존 절의 판본을 유지하고, 새 절의 판본은 각 절의 원천에 적었다.
+- 넣은 이유: AI 대화창은 모든 화면에 뜨는 공통 단추이므로 화면 공통 조작을 다루는 이 문서에 대화·의견·검토 조작 9절을 넣었다.
+- 원천 판본: nori-ai-broker cec39520634c, nori-ai-gateway 2d31b7baf9c9, nori-ai-integration a790f1af281a, nori-tc-ui-backend bc4260ccff35, nori-tc-ui-front bb6bf67849cb. 원천은 이 커밋의 파일 내용으로 확인했다.
+- 자체검사: `validate_document` 통과, 가림 처리 전후 같음, 새 절의 문장·표 행 73건을 아래 표와 대조했다. 화면 실행·모델 호출·업로드는 하지 않았다.
+
+### AI 대화창에서 설비 ID와 기간을 적어 질문하기
+
+| 검색 원문 줄 | 문장·행 요지 | 원천 위치(저장소/경로 @ commit Lx~y) | 확인한 내용 |
+|---|---|---|---|
+| L317 | 한 메시지에 설비 ID, 보려는 내용, 시작 날짜·시각과 끝 날짜·시각을 함께 적는다. | nori-ai-integration/front/src/conversation.tsx @ a790f1af281a L976~986 / nori-ai-broker/config/systems/tc.yaml @ cec39520634c L88~123 | 질문 칸이 하나이고 통신 조회가 설비와 기간을 함께 받는다. |
+| L317 | 예: 설비 ID 뒤에 「통신 로그를 12월 3일 09시부터 10시까지 보여 줘」라고 쓴다. | nori-ai-integration/front/src/conversation.tsx @ a790f1af281a L977 | 형식을 보이는 예시 문장이며 날짜는 합성 값이다. |
+| L319 | 화면 오른쪽 아래 「AI 대화 열기」를 누르고 「질문을 입력해 주세요」 칸에 적는다. | nori-ai-integration/front/src/widget.tsx @ a790f1af281a L32~42 / nori-ai-integration/front/src/styles.css @ a790f1af281a L3~15 / nori-tc-ui-front/src/app/App.tsx @ bb6bf67849cb L3~5 / nori-ai-integration/front/src/conversation.tsx @ a790f1af281a L977 | 위치 속성 없이 붙어 기본 오른쪽 아래이고 단추와 칸 문구가 일치한다. |
+| L319 | Enter나 「보내기」로 보낸다. | nori-ai-integration/front/src/conversation.tsx @ a790f1af281a L977~982 | Enter 처리와 보내기 단추. |
+| L319 | 설비나 날짜만 따로 넣는 칸은 없다. | nori-ai-integration/front/src/conversation.tsx @ a790f1af281a L976~986 | 입력 요소는 질문 칸 하나다. |
+| L321 | 통신 로그·처리실패 메시지·설비 장애 원인은 기간을 꼭 적는다. | nori-ai-broker/config/systems/tc.yaml @ cec39520634c L88~123 | 세 기능은 기간이 필수이고 기본 기간이 없다. |
+| L321 | 한 번에 31일까지 조회한다. | nori-ai-broker/config/systems/tc.yaml @ cec39520634c L88~123 / nori-ai-broker/src/nori_ai_broker/understanding/slot_period.py @ cec39520634c L1034~1038 | 상한 44640분은 31일이다. |
+| L321 | 시간대를 적지 않은 시각은 사용 중인 PC의 시간대로 읽는다. | nori-ai-integration/front/src/api.ts @ a790f1af281a L199~208 / nori-ai-broker/src/nori_ai_broker/understanding/time_parse.py @ cec39520634c L234~237 | 브라우저 시간대를 보내고 질문에 시간대가 없으면 그 값을 쓴다. |
+| L323 | 설비나 기간을 알 수 없으면 「확인할 대상, 기간 또는 원하는 항목을 구체적으로 알려 주세요.」라고 되묻는다. | nori-ai-broker/src/nori_ai_broker/execution.py @ cec39520634c L45 L1561~1567 | 되묻는 문구가 일치한다. |
+
+### AI 답의 근거 문서를 열어 확인하기
+
+| 검색 원문 줄 | 문장·행 요지 | 원천 위치(저장소/경로 @ commit Lx~y) | 확인한 내용 |
+|---|---|---|---|
+| L333 | 답변 아래 참고 자료 목록에서 번호가 붙은 항목을 누르면 그 자리에 근거 글이 펼쳐진다. | nori-ai-integration/front/src/conversation.tsx @ a790f1af281a L846~857 | 번호 단추를 누르면 같은 항목 아래 본문이 나온다. |
+| L333 | 다시 누르면 접힌다. | nori-ai-integration/front/src/conversation.tsx @ a790f1af281a L773~779 | 열린 항목은 목록에서 뺀다. |
+| L333 | 여러 항목을 함께 펼칠 수 있다. | nori-ai-integration/front/src/conversation.tsx @ a790f1af281a L772 L804 | 항목별로 따로 보관한다. |
+| L335 | 문서 근거는 「[1] 문서 제목 > 절 제목」 모양으로 나온다. | nori-ai-broker/src/nori_ai_broker/answers.py @ cec39520634c L2047 L2103 / nori-ai-integration/front/src/conversation.tsx @ a790f1af281a L853 | 문서 제목과 절 제목을 잇고 번호를 붙인다. |
+| L335 | 제목이 저장되지 않은 항목은 「출처」로 나온다. | nori-ai-integration/front/src/conversation.tsx @ a790f1af281a L853 | 제목이 없으면 출처로 표시한다. |
+| L337 | 펼친 글은 답변에 쓴 문서 부분이다. | nori-ai-broker/src/nori_ai_broker/answers.py @ cec39520634c L2032~2060 / nori-ai-broker/src/nori_ai_broker/evidence.py @ cec39520634c L8~33 | 저장된 해당 근거의 본문만 돌려준다. |
+| L337 | 문서 전체를 새 창으로 열지는 않는다. | nori-ai-integration/front/src/conversation.tsx @ a790f1af281a L851~855 | 같은 자리에 글을 보이며 창을 열지 않는다. |
+| L339 | 근거를 읽을 권한이 없으면 근거 글은 나오지 않고 답변 자리에 「결과를 읽을 권한이 없습니다.」가 나온다. | nori-ai-integration/front/src/conversation.tsx @ a790f1af281a L784~812 L832 | 거절되면 답변을 거절 상태로 바꾸고 문구를 보인다. |
+
+### AI 답의 기록 시각이 질문한 기간에 드는지 확인하기
+
+| 검색 원문 줄 | 문장·행 요지 | 원천 위치(저장소/경로 @ commit Lx~y) | 확인한 내용 |
+|---|---|---|---|
+| L349 | 답변 아래 참고 자료에서 「업무 조회」로 시작하는 항목을 펼친다. | nori-ai-broker/src/nori_ai_broker/answers.py @ cec39520634c L749 | 조회 근거의 제목이 업무 조회로 시작한다. |
+| L349 | 첫 줄의 조회 기간과 각 기록의 시각을 질문한 시작·끝 시각과 비교한다. | nori-ai-broker/src/nori_ai_broker/answers.py @ cec39520634c L732~738 | 기간이 있는 조회는 첫 줄에 기간을 적고 다음에 행을 적는다. |
+| L349 | 조회 기간의 끝 시각은 범위에 들지 않는다. | nori-ai-broker/src/nori_ai_broker/answers.py @ cec39520634c L732 | 전까지로 적는다. |
+| L351 | 펼친 근거에서 끝에 Z가 붙은 시각은 세계 표준시(UTC)다. | nori-ai-broker/src/nori_ai_broker/answers.py @ cec39520634c L224~233 L288~293 | 원본 시각을 바꾸지 않고 보인다. |
+| L351 | 9시간을 더하면 한국 시각이다. | nori-ai-broker/src/nori_ai_broker/answers.py @ cec39520634c L50 L212~214 | 한국 시각으로 바꾸는 시간대가 Asia/Seoul이다. |
+| L351 | 답변의 조회 결과에 적힌 시각은 이미 한국 시각이다. | nori-ai-broker/src/nori_ai_broker/answers.py @ cec39520634c L212~214 | 답변 표기는 한국 시각으로 바꾼다. |
+| L353 | 근거에 시각이나 시간대가 없으면 질문한 기간에 드는지 확인할 수 없다. | nori-ai-integration/front/src/conversation.tsx @ a790f1af281a L855 | 화면은 근거 글만 보이고 시각을 채우거나 바꾸지 않는다. |
+
+### AI 답이 틀렸을 때 의견 남기기
+
+| 검색 원문 줄 | 문장·행 요지 | 원천 위치(저장소/경로 @ commit Lx~y) | 확인한 내용 |
+|---|---|---|---|
+| L363 | 1. 해당 답변 아래 「의견 남기기」를 펼친다. | nori-ai-integration/front/src/feedback.tsx @ a790f1af281a L32~38 / nori-ai-integration/front/src/conversation.tsx @ a790f1af281a L859~860 | 답변 아래 접힌 의견 칸이다. |
+| L364 | 2. 「지적」 칸에 답변과 실제 화면이 다른 부분을 적는다. | nori-ai-integration/front/src/feedback.tsx @ a790f1af281a L33~34 | 지적 칸. |
+| L364 | 2000자까지 적을 수 있다. | nori-ai-integration/front/src/feedback.tsx @ a790f1af281a L34 / nori-ai-integration/front/src/conversation.tsx @ a790f1af281a L436 | 화면 표시와 제한이 일치한다. |
+| L365 | 3. 「도움이 안 됨」을 누른다. | nori-ai-integration/front/src/feedback.tsx @ a790f1af281a L36 | 제출 단추. |
+| L365 | 「접수되었습니다.」와 「검토 대기」가 나오면 저장된 것이다. | nori-ai-integration/front/src/feedback.tsx @ a790f1af281a L25~27 / nori-ai-integration/front/src/readable.tsx @ a790f1af281a L10 / nori-ai-broker/src/nori_ai_broker/review.py @ cec39520634c L128~131 | 도움이 안 됨은 검토 대기로 저장한다. |
+| L367 | 의견을 남겨도 그 답변이 바로 고쳐지지는 않는다. | nori-ai-broker/src/nori_ai_broker/review.py @ cec39520634c L103~138 | 의견만 저장하고 답변은 바꾸지 않는다. |
+| L367 | 검토 권한이 있는 사람이 확인하고 조치한다. | nori-ai-broker/src/nori_ai_broker/review.py @ cec39520634c L141~146 L338~380 | 조치는 검토 권한 확인 뒤 처리한다. |
+| L367 | 의견을 고쳐 다시 보내면 다시 검토 대기가 된다. | nori-ai-broker/src/nori_ai_broker/review.py @ cec39520634c L132~135 | 달라진 의견은 상태를 검토 대기로 되돌린다. |
+
+### AI 대화 목록에서 이전 답변과 출처 열기
+
+| 검색 원문 줄 | 문장·행 요지 | 원천 위치(저장소/경로 @ commit Lx~y) | 확인한 내용 |
+|---|---|---|---|
+| L378 | 1. AI 대화창 위쪽의 「목록 열기」를 눌러 「대화 목록」을 연다. | nori-ai-integration/front/src/conversation.tsx @ a790f1af281a L930 L948 | 단추 이름과 목록 제목. |
+| L378 | 본인의 대화가 최근 것부터 나온다. | nori-ai-broker/src/nori_ai_broker/conversations.py @ cec39520634c L41~50 | 본인 것만 갱신 시각 내림차순으로 읽는다. |
+| L379 | 2. 대화 제목을 누르면 이전 질문과 답변이 열린다. | nori-ai-integration/front/src/conversation.tsx @ a790f1af281a L549~595 L935 | 선택한 대화의 메시지를 불러온다. |
+| L379 | 질문을 처리하는 동안에는 다른 대화를 열 수 없다. | nori-ai-integration/front/src/conversation.tsx @ a790f1af281a L589 L918 L935 | 처리 중이면 대화 단추를 막는다. |
+| L380 | 3. 답변 아래 참고 자료에서 번호가 붙은 항목을 누르면 출처가 펼쳐진다. | nori-ai-integration/front/src/conversation.tsx @ a790f1af281a L846~857 | 참고 자료 펼치기. |
+| L382 | 목록을 아래로 내리면 더 오래된 대화를 불러온다. | nori-ai-integration/front/src/conversation.tsx @ a790f1af281a L903~916 | 아래에 닿으면 다음 목록을 읽는다. |
+| L382 | 목록이 최신이 아니면 「목록·상세 새로고침」을 누른다. | nori-ai-integration/front/src/conversation.tsx @ a790f1af281a L942 | 새로고침 단추 문구. |
+
+### AI 검토 탭에서 오답 의견이 접수된 답변 찾기
+
+| 검색 원문 줄 | 문장·행 요지 | 원천 위치(저장소/경로 @ commit Lx~y) | 확인한 내용 |
+|---|---|---|---|
+| L394 | 1. AI 대화창 위쪽의 「검토」를 누른다. | nori-ai-integration/front/src/conversation.tsx @ a790f1af281a L953~956 | 검토할 수 있는 계정에만 단추를 그린다. |
+| L394 | AI_REVIEW 권한이 있어야 보인다. | nori-tc-ui-backend/ui/starter/tc-ui-backend-starter/src/main/resources/application.properties @ bc4260ccff35 L5 / nori-ai-integration/backend/ai-integration-spring-boot-starter/src/main/java/com/nori/ai/integration/web/AiBrowserController.java @ a790f1af281a L78~81 | 등록된 검토 권한으로 판정한다. |
+| L395 | 2. 「검토 목록」의 「검토 상태」를 「검토 대기」로 고른다. | nori-ai-integration/front/src/review.tsx @ a790f1af281a L123~126 / nori-ai-integration/front/src/conversation.tsx @ a790f1af281a L930 / nori-ai-integration/front/src/readable.tsx @ a790f1af281a L10 | 선택 칸과 상태 이름. |
+| L396 | 3. 지적 내용과 「도움이 안 됨」 표시를 보고 항목을 누른다. | nori-ai-integration/front/src/review.tsx @ a790f1af281a L129~133 / nori-ai-integration/front/src/readable.tsx @ a790f1af281a L14 | 항목에 지적과 평가를 보인다. |
+| L396 | 더 있으면 「검토 다음 쪽」을 누른다. | nori-ai-integration/front/src/review.tsx @ a790f1af281a L134 | 다음 쪽이 있을 때 단추가 나온다. |
+| L397 | 4. 「답변 검토」에서 「질문」·「답변」·「당시 근거」·「지적」을 비교한다. | nori-ai-integration/front/src/review.tsx @ a790f1af281a L212~216 | 네 항목의 제목. |
+| L399 | 답변에 쓰인 자료의 조회 권한이 없는 항목은 목록에 나오지 않는다. | nori-ai-broker/src/nori_ai_broker/review.py @ cec39520634c L155~160 L190~192 | 모든 자료 권한이 있는 행만 목록에 넣는다. |
+| L399 | 이미 조치한 항목은 「처리 완료」나 「반려」 상태에서 찾는다. | nori-ai-broker/src/nori_ai_broker/review.py @ cec39520634c L375~377 / nori-ai-integration/front/src/readable.tsx @ a790f1af281a L10 | 조치 뒤 상태 두 가지. |
+
+### AI 답변의 검색 문제와 해석 문제를 구별하는 이유
+
+| 검색 원문 줄 | 문장·행 요지 | 원천 위치(저장소/경로 @ commit Lx~y) | 확인한 내용 |
+|---|---|---|---|
+| L411 | 원인에 따라 고칠 내용이 다르기 때문이다. | nori-ai-integration/front/src/review.tsx @ a790f1af281a L66~117 | 원인마다 필수 입력이 다르다. |
+| L411 | 필요한 문서를 찾지 못한 검색 문제는 「자료 검색」, 근거는 맞는데 답변이 잘못 해석한 문제는 「답변」을 원인으로 고른다. | nori-ai-integration/front/src/readable.tsx @ a790f1af281a L13 / nori-ai-integration/front/src/review.tsx @ a790f1af281a L220~223 | 원인 이름은 코드로 확인했다. 두 문제를 원인 이름에 잇는 것은 이름과 입력 항목에 따른 설명이다. |
+| L413 | 「당시 근거」를 펼쳐 「답변」과 비교한다. | nori-ai-integration/front/src/review.tsx @ a790f1af281a L213~215 | 화면에서 둘을 함께 본다. |
+| L413 | 필요한 내용이 문서에는 있는데 근거에 없으면 검색 문제다. | nori-ai-integration/front/src/readable.tsx @ a790f1af281a L13 / nori-ai-integration/front/src/review.tsx @ a790f1af281a L215 | 당시 근거 유무로 두 원인을 나누는 설명이다. |
+| L413 | 근거에 있는데 답변이 다르게 말하면 해석 문제다. | nori-ai-integration/front/src/readable.tsx @ a790f1af281a L13 / nori-ai-integration/front/src/review.tsx @ a790f1af281a L214~215 | 같은 비교의 반대 경우다. |
+| L413 | 문서에도 없으면 원인은 「문서」다. | nori-ai-broker/src/nori_ai_broker/review.py @ cec39520634c L365~371 | 원인이 문서인 문항은 답할 수 없는 문항으로 만든다. |
+| L415 | 「자료 검색」을 고르면 「용어」도 넣는다. | nori-ai-integration/front/src/review.tsx @ a790f1af281a L98~116 L195~201 | 자료 검색만 용어가 필수다. |
+| L415 | 다음 질문에 등록한 약어가 있으면 그 풀이를 문서 검색에 함께 쓴다. | nori-ai-broker/src/nori_ai_broker/review.py @ cec39520634c L313~335 / nori-ai-broker/src/nori_ai_broker/knowledge/search.py @ cec39520634c L167~170 | 질문에 약어가 있으면 풀이를 검색어에 더한다. |
+| L415 | 「답변」을 고르면 「용어」 칸은 나오지 않는다. | nori-ai-integration/front/src/review.tsx @ a790f1af281a L195 | 용어 칸은 자료 검색에서만 그린다. |
+
+### AI 답변 검토에서 원인을 골라 교정 내용 입력하기
+
+| 검색 원문 줄 | 문장·행 요지 | 원천 위치(저장소/경로 @ commit Lx~y) | 확인한 내용 |
+|---|---|---|---|
+| L426 | 1. 「검토 대기」 항목을 열고 「검토 조치」의 「원인」을 고른다. | nori-ai-integration/front/src/review.tsx @ a790f1af281a L218~223 | 검토 대기일 때만 조치 칸이 나온다. |
+| L427 | 2. 원인에 맞는 칸을 채운다. | nori-ai-integration/front/src/review.tsx @ a790f1af281a L225~226 | 원인별로 칸이 바뀐다. |
+| L431 | 문서 / 「조치 메모」. 고칠 문서를 알면 「문서 위치」 | nori-ai-integration/front/src/review.tsx @ a790f1af281a L72~85 L225~226 | 조치 메모는 필수, 문서 위치는 0~6개다. |
+| L432 | 자료 검색 / 「문서 위치」·「정답 문장」·「핵심 사실」·「용어」 | nori-ai-integration/front/src/review.tsx @ a790f1af281a L72~116 | 네 항목이 필수다. |
+| L433 | 답변 / 「문서 위치」·「정답 문장」·「핵심 사실」 | nori-ai-integration/front/src/review.tsx @ a790f1af281a L72~98 | 세 항목이 필수다. |
+| L434 | 반려 / 「조치 메모」 | nori-ai-integration/front/src/review.tsx @ a790f1af281a L68~71 | 조치 메모만 보낸다. |
+| L436 | 3. 「조치 제출」을 누른다. | nori-ai-integration/front/src/review.tsx @ a790f1af281a L227 | 제출 단추. |
+| L436 | 상태가 「처리 완료」로 바뀐다. | nori-ai-broker/src/nori_ai_broker/review.py @ cec39520634c L375~377 | 반려가 아니면 처리 완료다. |
+| L436 | 「반려」를 고르면 「반려」가 된다. | nori-ai-broker/src/nori_ai_broker/review.py @ cec39520634c L375~377 | 반려 상태로 저장한다. |
+| L438 | 근거에 문서가 없는 답변은 「실시간 근거 전용: 조치 메모만 보냅니다.」가 나오고 「조치 메모」만 적는다. | nori-ai-integration/front/src/review.tsx @ a790f1af281a L40~42 L210 L224~226 | 안내 문구와 조치 메모만 나온다. |
+
+### AI 답변 교정이 정답 세트 문항으로 등록되는 조건
+
+| 검색 원문 줄 | 문장·행 요지 | 원천 위치(저장소/경로 @ commit Lx~y) | 확인한 내용 |
+|---|---|---|---|
+| L452 | 별도 등록 단추는 없다. | nori-ai-integration/front/src/review.tsx @ a790f1af281a L205~230 | 제출 단추 하나만 있다. |
+| L452 | 「검토 대기」 항목에 「문서 위치」를 넣은 조치가 저장되면 정답 세트에 넣을 재발 문항이 자동으로 만들어진다. | nori-ai-broker/src/nori_ai_broker/review.py @ cec39520634c L349~374 / nori-ai-gateway/modules/apps/ai-gateway-acceptance-cli/src/main/java/com/nori/ai/gateway/eval/answer/GatewayClient.java @ 2d31b7baf9c9 L28~51 / nori-ai-gateway/modules/apps/ai-gateway-acceptance-cli/src/main/java/com/nori/ai/gateway/eval/answer/QuestionSet.java @ 2d31b7baf9c9 L58~61 | 위치가 있으면 문항을 저장하고 평가 도구가 문제 세트에 합친다. 실제 평가 실행은 확인하지 않았다. |
+| L454 | 「문서 위치」는 지금 쓰는 문서의 경로·판본·절·줄과 맞아야 한다. | nori-ai-broker/src/nori_ai_broker/review.py @ cec39520634c L230~272 | 현재 판본·절·줄이 모두 맞아야 통과한다. |
+| L454 | 「자료 검색」·「답변」이면 「정답 문장」과 「핵심 사실」도 그 위치의 원문과 같아야 한다. | nori-ai-broker/src/nori_ai_broker/review.py @ cec39520634c L280~292 L353~354 | 문장과 사실을 원문과 대조한다. |
+| L456 | 「반려」, 「조치 메모」만 보낸 조치, 「문서 위치」가 없는 조치는 문항을 만들지 않는다. | nori-ai-broker/src/nori_ai_broker/review.py @ cec39520634c L52~55 L351~365 | 위치가 없으면 문항을 만들지 않는다. |
+| L458 | 조치 뒤 「기존 조치 · 재발 문항」을 펼쳐 만들어졌는지 확인한다. | nori-ai-integration/front/src/review.tsx @ a790f1af281a L217 / nori-ai-broker/src/nori_ai_broker/review.py @ cec39520634c L216~225 | 만든 문항을 상세에 보인다. |
+| L458 | 사용자가 의견을 바꿔 다시 보내거나 그 문서가 바뀌면 그 문항은 쓰지 않는다. | nori-ai-broker/src/nori_ai_broker/review.py @ cec39520634c L132~137 / nori-ai-broker/migrations/versions/0006_answers.py @ cec39520634c L64~81 | 의견 변경과 문서 판본 변경 때 문항을 해제한다. |

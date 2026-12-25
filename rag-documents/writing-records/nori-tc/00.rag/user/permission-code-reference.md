@@ -5,11 +5,11 @@
 - objectKey: `00.rag/user/permission-code-reference.md`
 - 구획·필요 권한: user `[AI_DOC_READ]`
 - 유형: 참조
-- 검색 원문 SHA-256: `4e892f173150b33bde8dd14bfa7c274d9dcf8d1f93bdd25182e192a0e05b246c`
-- 검색 원문 줄 수: 286
-- 절 수: 18
-- 검색 조각: 58개, 권한 코드 표 행 33개
-- 확인일: 2026-11-19 (한국 시간)
+- 검색 원문 SHA-256: `12dfd1e567965862743ab9507f7255e3004fc9788286c9b0d99650e5f129b775`
+- 검색 원문 줄 수: 325
+- 절 수: 20
+- 검색 조각: 72개, 권한 코드 표 행 33개
+- 확인일: 2026-12-25에 절을 추가하며 확인했다. 기존 절은 2026-11-19 (한국 시간)
 - 이 세션은 독립 작성·자체검사만 수행했다. 메인 세션의 독립 사실 검증과 업로드는 수행하지 않았다.
 
 ## 원천 판본
@@ -398,3 +398,38 @@ TOTAL files=51 targets=1 violations=0
 ```
 
 - 보완 임시 로그 정리 완료: 검사기·수집 프로세스의 exit 0을 회수하고, 허가된 정확한 절대경로·이 세션 소유·부모와 파일의 보호/reparse 속성·독점 읽기 가능 여부를 확인했다. 비강제 native PowerShell `Remove-Item -LiteralPath`가 exit 0으로 끝났다. `Test-Path` 결과 LogExists=False다. WorkRemaining=1이며 남은 파일은 `C:/workspace_nori/nori-tc/rag-step3-work/doc-49-permission-code-reference/work/catalog.json`(7763바이트)이다. 이 세션이 만들지 않은 파일이므로 보존했다. 이 세션이 만든 보완 임시 파일의 잔여는 없다.
+
+## AI 대화 절 추가 보완 기록 (2026-12-25)
+
+- 보완 전 검색 원문: SHA-256 `4e892f173150b33bde8dd14bfa7c274d9dcf8d1f93bdd25182e192a0e05b246c`, 286줄. 보완 후 SHA-256 `12dfd1e567965862743ab9507f7255e3004fc9788286c9b0d99650e5f129b775`, 325줄, 20절, 검색 조각 72개.
+- 범위: 문서 끝에 2절을 추가하고 문서 머리의 확인일을 바꿨다. 기존 절의 메타·본문·줄 위치는 그대로다. 머리의 적용은 앞선 절 추가(커밋 63814f8) 때처럼 기존 절의 판본을 유지하고, 새 절의 판본은 각 절의 원천에 적었다.
+- 넣은 이유: AI가 읽는 자료의 권한과 검토 권한은 권한 코드 설명에 해당하므로 2절을 넣었다. 이 두 절의 근거는 권한 목록 캡처가 아니라 서버 소스의 AI 기능 등록이다.
+- 원천 판본: nori-ai-broker cec39520634c, nori-ai-integration a790f1af281a, nori-tc-ui-backend bc4260ccff35. 원천은 이 커밋의 파일 내용으로 확인했다.
+- 자체검사: `validate_document` 통과, 가림 처리 전후 같음, 새 절의 문장·표 행 17건을 아래 표와 대조했다. 화면 실행·모델 호출·업로드는 하지 않았다.
+
+### AI 대화창에서 물을 수 있는 자료와 필요한 권한
+
+| 검색 원문 줄 | 문장·행 요지 | 원천 위치(저장소/경로 @ commit Lx~y) | 확인한 내용 |
+|---|---|---|---|
+| L296 | AI 대화창은 로그인한 사용자의 권한으로 읽을 수 있는 자료만 답한다. | nori-tc-ui-backend/ui/adapter/tc-ui-db-adapter/src/main/java/com/nori/tc/ui/adapter/db/TcAiApprovalStore.java @ bc4260ccff35 L147~155 | 사용자의 현재 권한이 모두 있어야 읽는다. |
+| L296 | 본인의 권한 목록은 따로 권한이 없어도 물을 수 있다. | nori-tc-ui-backend/ui/tc-ui-core/src/main/java/com/nori/tc/ui/core/port/db/TcAiPublicTool.java @ bc4260ccff35 L53~54 | 필요 권한이 없다. |
+| L300 | EQP_READ / 설비 상태·LOT·등록 설정·파라미터·포트 | nori-tc-ui-backend/ui/tc-ui-core/src/main/java/com/nori/tc/ui/core/port/db/TcAiPublicTool.java @ bc4260ccff35 L17~39 L63~77 | 다섯 자료의 필요 권한. |
+| L301 | MODEL_READ / 모델 정의. Flow는 EQP_READ도 필요 | nori-tc-ui-backend/ui/tc-ui-core/src/main/java/com/nori/tc/ui/core/port/db/TcAiPublicTool.java @ bc4260ccff35 L40~43 L55~57 | Flow는 두 권한이 필요하다. |
+| L302 | COMM_LOG_READ / 통신 로그 | nori-tc-ui-backend/ui/tc-ui-core/src/main/java/com/nori/tc/ui/core/port/db/TcAiPublicTool.java @ bc4260ccff35 L44~47 | 통신 로그. |
+| L303 | DLQ_READ / 처리실패·격리 설비·Repair Task | nori-tc-ui-backend/ui/tc-ui-core/src/main/java/com/nori/tc/ui/core/port/db/TcAiPublicTool.java @ bc4260ccff35 L48~52 L84~90 | 처리실패·격리·복구 작업. |
+| L304 | DEPLOY_READ / 배포 이력 | nori-tc-ui-backend/ui/tc-ui-core/src/main/java/com/nori/tc/ui/core/port/db/TcAiPublicTool.java @ bc4260ccff35 L78~83 | 배포 이력. |
+| L305 | LIVE_MAP_DEMO_RUN_READ / 데모 실행 기록 | nori-tc-ui-backend/ui/tc-ui-core/src/main/java/com/nori/tc/ui/core/port/db/TcAiPublicTool.java @ bc4260ccff35 L58~62 | 데모 실행 기록. |
+| L306 | AI_LOG_READ / 서버 로그. 설비별은 EQP_READ도 필요 | nori-tc-ui-backend/ui/tc-ui-core/src/main/java/com/nori/tc/ui/core/port/db/TcAiPublicTool.java @ bc4260ccff35 L91~98 | 설비별 로그만 EQP_READ를 더 요구한다. |
+| L307 | AI_TRACE_READ / 처리 추적 | nori-tc-ui-backend/ui/tc-ui-core/src/main/java/com/nori/tc/ui/core/port/db/TcAiPublicTool.java @ bc4260ccff35 L99~105 | 처리 추적. |
+| L308 | AI_CODE_READ / TC 소스 코드 | nori-tc-ui-backend/ui/tc-ui-core/src/main/java/com/nori/tc/ui/core/port/db/TcAiPublicTool.java @ bc4260ccff35 L106~108 | 소스 코드. |
+| L309 | AI_DOC_READ / 사용 문서. 운영 문서는 AI_ADMIN_DOC_READ도 필요 | nori-tc-ui-backend/ui/tc-ui-core/src/main/java/com/nori/tc/ui/core/port/db/TcAiDocumentScope.java @ bc4260ccff35 L9~11 | 운영 문서는 두 권한이 필요하다. |
+
+### AI 대화 사용자와 답변 검토자는 각각 무엇을 하는가
+
+| 검색 원문 줄 | 문장·행 요지 | 원천 위치(저장소/경로 @ commit Lx~y) | 확인한 내용 |
+|---|---|---|---|
+| L321 | AI 대화창의 일반 사용자는 질문을 보내고, 답변의 참고 자료를 펼쳐 보고, 「의견 남기기」로 의견을 보낸다. | nori-ai-integration/front/src/conversation.tsx @ a790f1af281a L846~860 L976~986 | 세 조작이 대화 화면에 있다. |
+| L323 | AI_REVIEW 권한이 있는 검토자는 「검토」에서 의견이 접수된 답변과 당시 근거를 확인하고, 원인을 골라 교정 내용을 제출한다. | nori-ai-integration/front/src/review.tsx @ a790f1af281a L205~230 / nori-tc-ui-backend/ui/starter/tc-ui-backend-starter/src/main/resources/application.properties @ bc4260ccff35 L5 | 검토 상세와 조치 화면. |
+| L323 | 이 권한이 없으면 「검토」가 보이지 않는다. | nori-ai-integration/front/src/conversation.tsx @ a790f1af281a L953~956 / nori-ai-integration/backend/ai-integration-spring-boot-starter/src/main/java/com/nori/ai/integration/web/AiBrowserController.java @ a790f1af281a L78~81 | 권한이 없으면 단추를 그리지 않는다. |
+| L325 | AI_REVIEW는 다른 자료의 조회 권한을 주지 않는다. | nori-ai-broker/src/nori_ai_broker/review.py @ cec39520634c L141~160 | 검토 권한과 자료 권한을 따로 확인한다. |
+| L325 | 답변에 쓰인 자료의 조회 권한도 모두 있어야 그 검토 항목을 볼 수 있다. | nori-ai-broker/src/nori_ai_broker/review.py @ cec39520634c L155~160 | 모든 자료 권한을 요구한다. |

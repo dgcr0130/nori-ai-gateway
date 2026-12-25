@@ -6,10 +6,10 @@
 - 구획·권한: user `[AI_DOC_READ]`
 - 유형: 개념
 - 검색 원문: `rag-documents/nori-tc/00.rag/user/lot-carrier-work-and-system-flow.md`
-- 검색 원문 SHA-256: `c79ae6a0617387dd40fdee36217e3af3099e9e63129e24cb298b51caf138ab88`
-- 검색 원문 줄 수: 156
-- 검색 원문 H2 절 수: 10
-- 확인일: 2026-11-19, 한국 시간. 조사는 11월 18일 시작했으며 최종 파일 검사는 11월 19일 수행했다.
+- 검색 원문 SHA-256: `02a3587631ddb0cd1411cf086726f168df0a5e6d6ea48223a11f13588206a46a`
+- 검색 원문 줄 수: 175
+- 검색 원문 H2 절 수: 11
+- 확인일: 2026-12-25에 절을 추가하며 확인했다. 기존 절은 2026-11-19, 한국 시간. 조사는 11월 18일 시작했으며 최종 파일 검사는 11월 19일 수행했다.
 - 작성 범위: 개념과 업무 흐름의 소스 대조·문서 작성·자체 검사. 제품 시험·독립 공식 검증·업로드는 수행하지 않았다.
 
 ## 원천 판본
@@ -231,3 +231,23 @@ TOTAL files=17 targets=1 violations=0
 검사용 임시 파일은 만들지 않았다. 검사기 출력은 실행 결과에서 직접 회수하여 이 기록에 보존한다. 실행 중 프로세스 종료·Docker·kubectl·SSH·네트워크·git add/commit/push·다른 문서 수정은 수행하지 않았다.
 
 최종 보조 검사에서 검색 본문의 자식이 놓인 27개 원문 줄 모두에 사실 대조 행이 있음을 확인했다(누락 줄 없음). 두 파일의 UTF-8·BOM 없음·LF·NFC·CR/NUL 없음과 기록의 원문 SHA 일치를 확인했다. 지정 `work/`는 존재하지만 하위 항목이 없는 것을 확인했으며, 이 세션이 만들지 않은 빈 디렉터리는 보존했다. 새 독립 Agent 호출은 0회이며 provider 사용량·비용은 이 세션에서 확인할 수 없다.
+
+## AI 대화 절 추가 보완 기록 (2026-12-25)
+
+- 보완 전 검색 원문: SHA-256 `c79ae6a0617387dd40fdee36217e3af3099e9e63129e24cb298b51caf138ab88`, 156줄. 보완 후 SHA-256 `02a3587631ddb0cd1411cf086726f168df0a5e6d6ea48223a11f13588206a46a`, 175줄, 11절, 검색 조각 31개.
+- 범위: 문서 끝에 1절을 추가하고 문서 머리의 확인일을 바꿨다. 기존 절의 메타·본문·줄 위치는 그대로다. 머리의 적용은 앞선 절 추가(커밋 63814f8) 때처럼 기존 절의 판본을 유지하고, 새 절의 판본은 각 절의 원천에 적었다.
+- 넣은 이유: LOT와 작업의 뜻을 소유한 문서이므로 현재 값을 보는 곳 1절을 넣었다.
+- 원천 판본: nori-ai-integration a790f1af281a, nori-tc-ui-backend bc4260ccff35, nori-tc-ui-front bb6bf67849cb. 원천은 이 커밋의 파일 내용으로 확인했다.
+- 자체검사: `validate_document` 통과, 가림 처리 전후 같음, 새 절의 문장·표 행 7건을 아래 표와 대조했다. 화면 실행·모델 호출·업로드는 하지 않았다.
+
+### 현재 LOT 상태와 진행 작업 번호를 어느 화면에서 보는가
+
+| 검색 원문 줄 | 문장·행 요지 | 원천 위치(저장소/경로 @ commit Lx~y) | 확인한 내용 |
+|---|---|---|---|
+| L169 | TC에는 설비의 현재 LOT 상태나 진행 작업 번호를 표시하는 화면이 없다. | nori-tc-ui-front/src/features/live-map/components/LiveMapTooltipCard.tsx @ bb6bf67849cb L27~139 / nori-tc-ui-front/src/i18n/locales/ko.json @ bb6bf67849cb L415 | src 전체에서 LOT·로트·작업 번호 이름을 검색했다. 화면 표시는 대기 문구 한 곳뿐이다. |
+| L169 | AI 대화창에서 설비 ID를 넣어 「현재 LOT 상태와 진행 작업 번호를 알려 줘」라고 물으면 조회한다. | nori-tc-ui-backend/ui/tc-ui-core/src/main/java/com/nori/tc/ui/core/port/db/TcAiPublicTool.java @ bc4260ccff35 L20~24 / nori-tc-ui-backend/ui/adapter/tc-ui-web-adapter/src/main/java/com/nori/tc/ui/adapters/web/ai/TcAiToolConfiguration.java @ bc4260ccff35 L128~142 | LOT 상태와 진행 작업 번호를 돌려준다. |
+| L171 | 대화창은 화면 오른쪽 아래 「AI 대화 열기」로 연다. | nori-ai-integration/front/src/widget.tsx @ a790f1af281a L32~42 / nori-tc-ui-front/src/app/App.tsx @ bb6bf67849cb L3~5 | 단추 이름과 위치. |
+| L171 | 이 조회에는 EQP_READ 권한이 필요하다. | nori-tc-ui-backend/ui/tc-ui-core/src/main/java/com/nori/tc/ui/core/port/db/TcAiPublicTool.java @ bc4260ccff35 L20~24 | 필요 권한. |
+| L173 | 「Live-Map」의 「선택 설비」에는 포트별 캐리어 ID가 나온다. | nori-tc-ui-front/src/features/live-map/components/LiveMapTooltipCard.tsx @ bb6bf67849cb L106~131 | 포트 행에 캐리어 ID를 표시한다. |
+| L173 | 「다음 lot 대기 중」은 IDLE 상태의 안내 문구이며 LOT 조회 결과가 아니다. | nori-tc-ui-front/src/features/live-map/components/LiveMapTooltipCard.tsx @ bb6bf67849cb L28~36 / nori-tc-ui-front/src/i18n/locales/ko.json @ bb6bf67849cb L415 | IDLE이면 고정 문구를 쓴다. |
+| L175 | 설비 명령 결과의 「작업 ID」는 그 명령의 번호이며 LOT의 진행 작업 번호가 아니다. | nori-tc-ui-front/src/features/eqp/components/EqpOperationResultBody.tsx @ bb6bf67849cb L37~41 / nori-tc-ui-front/src/i18n/locales/ko.json @ bb6bf67849cb L1110 | 명령 처리 번호를 표시한다. |

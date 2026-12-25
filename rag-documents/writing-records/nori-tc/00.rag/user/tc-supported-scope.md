@@ -5,10 +5,10 @@
 - objectKey: `00.rag/user/tc-supported-scope.md`
 - 구획·필요 권한: user `[AI_DOC_READ]`
 - 유형: 개념
-- 검색 원문 SHA-256: `480c13f0942b50bb510121af006ff6cbda3ed4040c8fa84379a46227f873a885`
-- 검색 원문 줄 수: 189
-- 절 수: 12, 직렬화 자식 수: 31
-- 확인일: 2026-11-19(한국 시간). 조사는 11월 18일에 시작했고 최종 확인은 날짜 변경 후 수행했다.
+- 검색 원문 SHA-256: `1e51ef094ad2e8902abdc347e2a735a1f1bfac0e90020e8cc2a6349f61c70faa`
+- 검색 원문 줄 수: 205
+- 절 수: 13, 직렬화 자식 수: 34
+- 확인일: 2026-12-25에 절을 추가하며 확인했다. 기존 절은 2026-11-19(한국 시간). 조사는 11월 18일에 시작했고 최종 확인은 날짜 변경 후 수행했다.
 - 범위: 이 검색 원문과 작성 기록 두 파일만 생성한다. 제품 변경·위임·업로드·커밋은 수행하지 않았다.
 
 ## 원천 판본
@@ -242,3 +242,23 @@ UTF-8·BOM 없음·CR 없음·NUL 없음·NFC를 최종 바이트에서 다시 �
 독립 AI 호출·재위임은 0회다. 공급자 사용량·비용과 전체 요청 wall time은 별도 계측하지 않아 미확인이다. 다음 작업은 메인 세션의 이 두 파일 검증이며 업로드·다른 문서 수정은 포함하지 않는다.
 
 검사용 임시 파일과 시험 프로세스는 만들지 않았다. 지정 작업 폴더의 기존 work 디렉터리는 마지막 조회에서 내용이 없었으며 이 세션이 만들지 않은 부모 디렉터리는 보존했다. 정리할 소유 임시 파일은 없다.
+
+## AI 대화 절 추가 보완 기록 (2026-12-25)
+
+- 보완 전 검색 원문: SHA-256 `480c13f0942b50bb510121af006ff6cbda3ed4040c8fa84379a46227f873a885`, 189줄. 보완 후 SHA-256 `1e51ef094ad2e8902abdc347e2a735a1f1bfac0e90020e8cc2a6349f61c70faa`, 205줄, 13절, 검색 조각 34개.
+- 범위: 문서 끝에 1절을 추가하고 문서 머리의 확인일을 바꿨다. 기존 절의 메타·본문·줄 위치는 그대로다. 머리의 적용은 앞선 절 추가(커밋 63814f8) 때처럼 기존 절의 판본을 유지하고, 새 절의 판본은 각 절의 원천에 적었다.
+- 넣은 이유: AI 대화창이 하지 않는 일은 TC 지원 범위에 해당하므로 1절을 넣었다. 재시작 절차는 소유 문서로 안내했다.
+- 원천 판본: nori-ai-broker cec39520634c, nori-ai-integration a790f1af281a, nori-tc-ui-backend bc4260ccff35, nori-tc-ui-front bb6bf67849cb. 원천은 이 커밋의 파일 내용으로 확인했다.
+- 자체검사: `validate_document` 통과, 가림 처리 전후 같음, 새 절의 문장·표 행 7건을 아래 표와 대조했다. 화면 실행·모델 호출·업로드는 하지 않았다.
+
+### AI 대화창에 설비 재시작을 적으면 실행되는가
+
+| 검색 원문 줄 | 문장·행 요지 | 원천 위치(저장소/경로 @ commit Lx~y) | 확인한 내용 |
+|---|---|---|---|
+| L201 | 실행되지 않는다. | nori-tc-ui-backend/ui/tc-ui-core/src/main/java/com/nori/tc/ui/core/port/db/TcAiPublicTool.java @ bc4260ccff35 L16~108 / nori-tc-ui-backend/ui/adapter/tc-ui-web-adapter/src/main/java/com/nori/tc/ui/adapters/web/ai/TcAiToolConfiguration.java @ bc4260ccff35 L45~105 | 등록된 21개 기능에 설비 명령이 없다. |
+| L201 | AI 대화창은 자료 조회, 원인 조사, 사용 방법 안내만 한다. | nori-ai-broker/config/systems/tc.yaml @ cec39520634c L8~239 | 기능 구분은 조회·설명·방법 안내·조사뿐이다. |
+| L201 | 설비 시작·종료·재시작, 등록·설정 변경, 배포는 하지 않는다. | nori-tc-ui-backend/ui/tc-ui-core/src/main/java/com/nori/tc/ui/core/port/db/TcAiPublicTool.java @ bc4260ccff35 L16~108 / nori-ai-broker/src/nori_ai_broker/execution.py @ cec39520634c L49 | 등록된 기능에 해당 작업이 없고 지원하지 않는다고 답한다. |
+| L203 | 설비 ID와 함께 「재시작해」라고 적어도 설비에 명령을 보내지 않는다. | nori-tc-ui-backend/ui/tc-ui-core/src/main/java/com/nori/tc/ui/core/port/db/TcAiPublicTool.java @ bc4260ccff35 L16~108 / nori-ai-broker/src/nori_ai_broker/execution.py @ cec39520634c L1573~1577 | 명령을 보낼 기능이 없다. |
+| L203 | 실행을 시키는 말만 있으면 「이 요청은 현재 AI의 실행 지원 범위에 포함되지 않습니다.」가 나온다. | nori-ai-broker/src/nori_ai_broker/execution.py @ cec39520634c L1573~1577 / nori-ai-integration/front/src/conversation.tsx @ a790f1af281a L829~833 | 실행 요청뿐이면 화면이 이 문구를 보인다. |
+| L205 | 재시작은 「설비」 화면에서 직접 한다. | nori-tc-ui-front/src/features/eqp/components/EqpInfoTable.tsx @ bb6bf67849cb L265~272 | 설비 화면의 명령 메뉴다. |
+| L205 | 절차는 `00.rag/user/equipment-commands-and-polling.md`에서 확인한다. | 기존 검색 원문 equipment-commands-and-polling.md의 Eqp Restart 절 | 소유 문서 안내다. |
