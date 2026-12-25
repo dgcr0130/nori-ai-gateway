@@ -6,7 +6,7 @@
 - 구획·권한: user `[AI_DOC_READ]`
 - 유형: 개념
 - 검색 원문: `rag-documents/nori-tc/00.rag/user/lot-carrier-work-and-system-flow.md`
-- 검색 원문 SHA-256: `02a3587631ddb0cd1411cf086726f168df0a5e6d6ea48223a11f13588206a46a`
+- 검색 원문 SHA-256: `c9a171dec97d3d51fde352129be4ea7ade280872a688819a3926be72b30dc45d`
 - 검색 원문 줄 수: 175
 - 검색 원문 H2 절 수: 11
 - 확인일: 2026-12-25에 절을 추가하며 확인했다. 기존 절은 2026-11-19, 한국 시간. 조사는 11월 18일 시작했으며 최종 파일 검사는 11월 19일 수행했다.
@@ -234,17 +234,18 @@ TOTAL files=17 targets=1 violations=0
 
 ## AI 대화 절 추가 보완 기록 (2026-12-25)
 
-- 보완 전 검색 원문: SHA-256 `c79ae6a0617387dd40fdee36217e3af3099e9e63129e24cb298b51caf138ab88`, 156줄. 보완 후 SHA-256 `02a3587631ddb0cd1411cf086726f168df0a5e6d6ea48223a11f13588206a46a`, 175줄, 11절, 검색 조각 31개.
+- 보완 전 검색 원문: SHA-256 `c79ae6a0617387dd40fdee36217e3af3099e9e63129e24cb298b51caf138ab88`, 156줄. 보완 후 SHA-256 `c9a171dec97d3d51fde352129be4ea7ade280872a688819a3926be72b30dc45d`, 175줄, 11절, 검색 조각 31개.
 - 범위: 문서 끝에 1절을 추가하고 문서 머리의 확인일을 바꿨다. 기존 절의 메타·본문·줄 위치는 그대로다. 머리의 적용은 앞선 절 추가(커밋 63814f8) 때처럼 기존 절의 판본을 유지하고, 새 절의 판본은 각 절의 원천에 적었다.
 - 넣은 이유: LOT와 작업의 뜻을 소유한 문서이므로 현재 값을 보는 곳 1절을 넣었다.
+- 제목 조정: 처음 제목 「현재 LOT 상태와 진행 작업 번호를 어느 화면에서 보는가」는 LOT와 상관없는 설비 상태 질문 5건의 검색 1위를 차지해, 같은 날 지금 제목과 첫 문장으로 바꿨다. 사실 내용은 같다.
 - 원천 판본: nori-ai-integration a790f1af281a, nori-tc-ui-backend bc4260ccff35, nori-tc-ui-front bb6bf67849cb. 원천은 이 커밋의 파일 내용으로 확인했다.
 - 자체검사: `validate_document` 통과, 가림 처리 전후 같음, 새 절의 문장·표 행 7건을 아래 표와 대조했다. 화면 실행·모델 호출·업로드는 하지 않았다.
 
-### 현재 LOT 상태와 진행 작업 번호를 어느 화면에서 보는가
+### LOT와 진행 작업 번호를 AI 대화창에 묻기
 
 | 검색 원문 줄 | 문장·행 요지 | 원천 위치(저장소/경로 @ commit Lx~y) | 확인한 내용 |
 |---|---|---|---|
-| L169 | TC에는 설비의 현재 LOT 상태나 진행 작업 번호를 표시하는 화면이 없다. | nori-tc-ui-front/src/features/live-map/components/LiveMapTooltipCard.tsx @ bb6bf67849cb L27~139 / nori-tc-ui-front/src/i18n/locales/ko.json @ bb6bf67849cb L415 | src 전체에서 LOT·로트·작업 번호 이름을 검색했다. 화면 표시는 대기 문구 한 곳뿐이다. |
+| L169 | LOT 상태나 LOT의 진행 작업 번호를 표시하는 화면은 없다. | nori-tc-ui-front/src/features/live-map/components/LiveMapTooltipCard.tsx @ bb6bf67849cb L27~139 / nori-tc-ui-front/src/i18n/locales/ko.json @ bb6bf67849cb L415 | src 전체에서 LOT·로트·작업 번호 이름을 검색했다. 화면 표시는 대기 문구 한 곳뿐이다. |
 | L169 | AI 대화창에서 설비 ID를 넣어 「현재 LOT 상태와 진행 작업 번호를 알려 줘」라고 물으면 조회한다. | nori-tc-ui-backend/ui/tc-ui-core/src/main/java/com/nori/tc/ui/core/port/db/TcAiPublicTool.java @ bc4260ccff35 L20~24 / nori-tc-ui-backend/ui/adapter/tc-ui-web-adapter/src/main/java/com/nori/tc/ui/adapters/web/ai/TcAiToolConfiguration.java @ bc4260ccff35 L128~142 | LOT 상태와 진행 작업 번호를 돌려준다. |
 | L171 | 대화창은 화면 오른쪽 아래 「AI 대화 열기」로 연다. | nori-ai-integration/front/src/widget.tsx @ a790f1af281a L32~42 / nori-tc-ui-front/src/app/App.tsx @ bb6bf67849cb L3~5 | 단추 이름과 위치. |
 | L171 | 이 조회에는 EQP_READ 권한이 필요하다. | nori-tc-ui-backend/ui/tc-ui-core/src/main/java/com/nori/tc/ui/core/port/db/TcAiPublicTool.java @ bc4260ccff35 L20~24 | 필요 권한. |
